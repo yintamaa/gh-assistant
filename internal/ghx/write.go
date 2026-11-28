@@ -85,7 +85,9 @@ func (c *Client) CreatePR(ctx context.Context, repo, base, head, title, body str
 // non-empty lease adds --force-with-lease for that branch, which the policy
 // only allows for profiles with forcePush.
 func (c *Client) Push(ctx context.Context, dir, remote, src, branch, lease string) error {
-	args := []string{"push", remote, src + ":refs/heads/" + branch}
+	// --no-follow-tags: push.followTags in the user's config would otherwise
+	// push tags nobody asked for.
+	args := []string{"push", "--no-follow-tags", remote, src + ":refs/heads/" + branch}
 	if lease != "" {
 		args = append(args, "--force-with-lease=refs/heads/"+branch+":"+lease)
 	}

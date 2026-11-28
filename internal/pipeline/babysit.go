@@ -52,13 +52,28 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		if err := jc.gh.Fetch(ctx, job.Worktree, jc.prof.ForkRemote, job.Branch); err != nil {
 			return err
 		}
-		if jc.gh.IsAncestor(ctx, job.Worktree, remote, head) {
-			job.Note(e.now(), "babysit", "pushing local commits from an earlier pass")
-			if err := e.ensureReviewed(ctx, jc, "unpushed commits"); err != nil {
-				return err
-			}
-			return e.push(ctx, jc)
+		if !jc.gh.IsAncestor(ctx, job.Worktree, remote, head) {
+			// Someone (usually a maintainer) pushed to the PR branch: acting
+			// on the old worktree would fix the wrong version.
+			return block("the fork branch moved to %s, which the worktree does not contain; update the worktree from %s/%s, then re-run", short(remote), jc.prof.ForkRemote, job.Branch)
 		}
+		job.Note(e.now(), "babysit", "pushing local commits from an earlier pass")
+		if job.VerifiedSHA != head {
+			if out, err := e.verify(ctx, jc); err != nil {
+				return block("verify fails on unpushed commit %s: %v\n%s", short(head), err, out)
+			}
+			job.VerifiedSHA = head
+		}
+		if err := e.ensureReviewed(ctx, jc, "unpushed commits"); err != nil {
+			return err
+		}
+		if err := e.push(ctx, jc); err != nil {
+			return err
+		}
+		return e.finishPending(ctx, jc)
+	}
+	if err := e.finishPending(ctx, jc); err != nil {
+		return err
 	}
 	pushed := false
 	if st.Mergeable == "CONFLICTING" {
@@ -71,15 +86,18 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		if err != nil {
 			return err
 		}
+		merged, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
 		if !resolved && before == job.ReviewedSHA {
 			// A clean merge of the base into the reviewed commit.
-			if job.ReviewedSHA, err = jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
-				return err
-			}
+			job.ReviewedSHA = merged
 		}
 		if out, err := e.verify(ctx, jc); err != nil {
 			return block("verify fails after merging %s: %v\n%s", jc.prof.DefaultBranch, err, out)
 		}
+		job.VerifiedSHA = merged
 		if err := e.ensureReviewed(ctx, jc, "conflict resolution"); err != nil {
 			return err
 		}
@@ -100,6 +118,33 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		job.Babysit = &state.BabysitState{}
 	}
 	job.Babysit.LastCheck = e.now()
+	return nil
+}
+
+// finishPending completes a recorded comment fix once its commit is on the
+// fork: posts the reply (once) and marks the comments handled.
+func (e *Engine) finishPending(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	if job.Babysit == nil || job.Babysit.Pending == nil {
+		return nil
+	}
+	p := job.Babysit.Pending
+	remote, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, jc.prof.ForkRemote, job.Branch)
+	if err != nil {
+		return err
+	}
+	if remote == "" || (remote != p.SHA && !jc.gh.IsAncestor(ctx, job.Worktree, p.SHA, remote)) {
+		return nil // not pushed yet; the next pass pushes it first
+	}
+	if strings.TrimSpace(p.Reply) != "" {
+		if _, err := e.comment(ctx, jc, p.ReplyID, job.PR, p.Reply, true); err != nil {
+			return err
+		}
+	}
+	for _, k := range p.Keys {
+		job.MarkHandled(k)
+	}
+	job.Babysit.Pending = nil
 	return nil
 }
 
@@ -284,6 +329,9 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 	for i, c := range in {
 		texts[i] = c.text
 	}
+	if job.Babysit == nil {
+		job.Babysit = &state.BabysitState{}
+	}
 	var ans commentsAnswer
 	issue := e.issueFor(ctx, jc)
 	if _, err := e.agent(ctx, jc, "reply", agents.Task{Dir: job.Worktree, Prompt: prompts.Comments(issue, texts), Schema: prompts.CommentsSchema}, &ans); err != nil {
@@ -299,6 +347,10 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 			}
 		}
 	case "fix":
+		keys := make([]string, len(in))
+		for i, c := range in {
+			keys[i] = c.key
+		}
 		before, err := jc.gh.HeadSHA(ctx, job.Worktree)
 		if err != nil {
 			return err
@@ -311,17 +363,23 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 		} else if after == before {
 			return block("review comments asked for a fix but the implement agent made no change")
 		}
+		head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
+		// From here on the fix exists locally: record the batch so an
+		// interrupted push or reply is finished, not re-fixed, next time.
+		job.Babysit.Pending = &state.PendingFix{Keys: keys, Reply: ans.Reply, ReplyID: replyID, SHA: head}
+		if err := e.save(job); err != nil {
+			return err
+		}
 		if err := e.ensureReviewed(ctx, jc, "fix for review comments"); err != nil {
 			return err
 		}
 		if err := e.push(ctx, jc); err != nil {
 			return err
 		}
-		if strings.TrimSpace(ans.Reply) != "" {
-			if _, err := e.comment(ctx, jc, replyID, job.PR, ans.Reply, true); err != nil {
-				return err
-			}
-		}
+		return e.finishPending(ctx, jc)
 	default: // "human" or anything unexpected
 		return block("review comments need a human: %s", ans.Reason)
 	}

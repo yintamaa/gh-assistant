@@ -24,9 +24,11 @@ func (c *Client) Clone(ctx context.Context, repo, dir string) error {
 	return err
 }
 
-// Fetch fetches one ref from remote.
-func (c *Client) Fetch(ctx context.Context, dir, remote, ref string) error {
-	_, err := c.git(ctx, dir, "fetch", remote, ref)
+// Fetch fetches branch from remote into refs/remotes/<remote>/<branch>,
+// explicitly, so single-branch clones whose fetch refspec does not cover the
+// branch still get an up-to-date tracking ref.
+func (c *Client) Fetch(ctx context.Context, dir, remote, branch string) error {
+	_, err := c.git(ctx, dir, "fetch", remote, "+refs/heads/"+branch+":refs/remotes/"+remote+"/"+branch)
 	return err
 }
 
@@ -79,10 +81,14 @@ func (c *Client) AddRemote(ctx context.Context, dir, name, url string) error {
 	return err
 }
 
-// Commit stages everything and commits with message (passed via a file).
-func (c *Client) Commit(ctx context.Context, dir, message string) error {
-	if _, err := c.git(ctx, dir, "add", "-A"); err != nil {
-		return err
+// Commit stages exactly paths (all changes to them, including deletions)
+// and commits with message (passed via a file). Other files in the worktree
+// are left alone.
+func (c *Client) Commit(ctx context.Context, dir, message string, paths []string) error {
+	if len(paths) > 0 {
+		if _, err := c.git(ctx, dir, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
+			return err
+		}
 	}
 	return withBodyFile(message, func(path string) error {
 		_, err := c.gitAs(ctx, dir, "commit", "-F", path)
@@ -147,6 +153,34 @@ func (c *Client) Dirty(ctx context.Context, dir string) (bool, error) {
 func (c *Client) DirtyTracked(ctx context.Context, dir string) (bool, error) {
 	out, err := c.git(ctx, dir, "status", "--porcelain", "--untracked-files=no")
 	return out != "", err
+}
+
+// Status lists paths with changes (tracked or untracked) and, separately,
+// the untracked ones, from `git status --porcelain -z`.
+func (c *Client) Status(ctx context.Context, dir string) (changed, untracked []string, err error) {
+	out, err := c.runner.Run(ctx, dir, "git", "status", "--porcelain", "-z")
+	if err != nil {
+		return nil, nil, err
+	}
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if len(f) < 4 {
+			continue
+		}
+		xy, path := f[:2], f[3:]
+		changed = append(changed, path)
+		if xy == "??" {
+			untracked = append(untracked, path)
+		}
+		if xy[0] == 'R' || xy[0] == 'C' {
+			i++ // the original path follows a rename or copy
+			if i < len(fields) && fields[i] != "" {
+				changed = append(changed, fields[i])
+			}
+		}
+	}
+	return changed, untracked, nil
 }
 
 // Diff returns the diff of HEAD against base (merge-base form).

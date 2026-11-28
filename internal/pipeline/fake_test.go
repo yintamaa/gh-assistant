@@ -314,12 +314,10 @@ func fakeAgent(provider string, args []string) int {
 			n = a.Reviews[a.ReviewCalls]
 		}
 		a.ReviewCalls++
-		if n == 0 {
-			fmt.Println("Reviewed the change. No issues found.")
-			return 0
-		}
-		if n < 0 {
-			fmt.Println("I was unable to finish the review.")
+		if n <= 0 {
+			// Free text without findings: the pipeline confirms it with a
+			// structured review (the next review call).
+			fmt.Println("Reviewed the change. Looks fine overall.")
 			return 0
 		}
 		for i := 0; i < n; i++ {
@@ -371,8 +369,15 @@ func fakeAgent(provider string, args []string) int {
 		n := 0
 		if a.ReviewCalls < len(a.Reviews) {
 			n = a.Reviews[a.ReviewCalls]
+		} else if strings.Contains(p, "git diff") && a.ReviewCalls > 0 && a.ReviewCalls-1 < len(a.Reviews) {
+			// Confirmation of a codex review: same verdict as that review.
+			n = a.Reviews[a.ReviewCalls-1]
 		}
 		a.ReviewCalls++
+		if n < 0 {
+			answer = map[string]any{}
+			break
+		}
 		findings := []map[string]any{}
 		for i := 0; i < n; i++ {
 			findings = append(findings, map[string]any{"severity": "P1", "title": "bug", "file": "fix.txt", "line": 1, "detail": "wrong"})

@@ -157,6 +157,7 @@ func checkPush(args []string, p Policy, refuse func(string) error) error {
 	var pos []string
 	for _, a := range args {
 		switch {
+		case a == "--no-follow-tags":
 		case strings.HasPrefix(a, "--force-with-lease="):
 			if lease != "" {
 				return refuse("repeated --force-with-lease")
@@ -259,10 +260,16 @@ func checkLocalGit(args []string, p Policy, refuse func(string) error) error {
 		}
 		return refuse("remote add is only allowed for the fork remote")
 	case "add":
-		if len(args) == 2 && args[1] == "-A" {
+		// add -A -- <paths...>: only the paths the pipeline chose.
+		if len(args) >= 4 && args[1] == "-A" && args[2] == "--" {
+			for _, p := range args[3:] {
+				if p == "" || strings.HasPrefix(p, ":") || strings.HasPrefix(p, "/") {
+					return refuse("add paths must be plain relative paths")
+				}
+			}
 			return nil
 		}
-		return refuse("add supports -A only")
+		return refuse("add supports -A -- <paths> only")
 	case "commit":
 		if len(args) == 3 && args[1] == "-F" && !strings.HasPrefix(args[2], "-") {
 			return nil

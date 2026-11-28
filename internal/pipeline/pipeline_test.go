@@ -14,6 +14,7 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/agents"
 	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
+	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
@@ -81,11 +82,6 @@ func newEnv(t *testing.T, extraConfig string) *env {
 		t.Fatal(err)
 	}
 	gitRun(t, root, "clone", "-q", upstream, e.checkout)
-	// origin looks like the real upstream; git rewrites it to the local repo.
-	gitRun(t, e.checkout, "remote", "set-url", "origin", "https://github.com/example/demo.git")
-	if err := os.WriteFile(filepath.Join(root, "gitconfig"), []byte("[url \""+upstream+"\"]\n\tinsteadOf = https://github.com/example/demo.git\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	e.worktree = e.checkout + "-1"
 
 	cfgJSON := `{
@@ -107,6 +103,7 @@ func newEnv(t *testing.T, extraConfig string) *env {
 		Identity: Identity{Login: "bot-login", Name: "Bot", Email: "bot@example.com"}, Machine: "test-machine",
 		Confirm:     func(job *state.Job, stage, summary string) bool { e.confirms = append(e.confirms, stage); return false },
 		AllowWrites: true,
+		UpstreamURL: func(string) string { return upstream },
 	}
 	return e
 }
@@ -744,7 +741,9 @@ func TestConflictsAreResolvedAndMerged(t *testing.T) {
 
 func TestUnreadableCodexReviewIsNotClean(t *testing.T) {
 	e := newEnv(t, "")
-	e.writeAgents(agentWorld{Fit: true, Reviews: []int{-1}})
+	// codex review prints no findings; the structured confirmation returns
+	// an answer that does not match the schema.
+	e.writeAgents(agentWorld{Fit: true, Reviews: []int{-1, -1}})
 	job := e.newJob()
 	job.Executions["review"] = job.Executions["implement"] // codex reviewer, no fallback
 	if err := e.eng.Store.Save(job, time.Now()); err != nil {
@@ -953,6 +952,61 @@ func TestUserEditsInWorktreeStopResume(t *testing.T) {
 	}
 	if !strings.Contains(gitRun(t, e.worktree, "status", "--porcelain"), "README.md") {
 		t.Fatal("the user's edit was committed")
+	}
+}
+
+func TestVerifyOutputIsNotCommittedAndForeignFilesStop(t *testing.T) {
+	e := newEnv(t, `, "profiles": {"demo": {"upstream": "example/demo", "defaultBranch": "main", "claim": {"mode": "none"},
+	    "verify": ["test -f fix.txt && echo built > build-output.log"]}}`)
+	e.cfg.Profiles["demo"] = func() profiles.Profile { p := e.cfg.Profiles["demo"]; p.Fork = e.fork; return p }()
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if strings.Contains(gitRun(t, job.Worktree, "show", "--stat", "--format=", "HEAD"), "build-output.log") {
+		t.Fatal("verify output was committed")
+	}
+	if len(job.Artifacts) != 1 || job.Artifacts[0] != "build-output.log" {
+		t.Fatalf("artifacts=%v", job.Artifacts)
+	}
+	// A file nobody in the pipeline created stops the next stage.
+	if err := os.WriteFile(filepath.Join(job.Worktree, "notes.txt"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "untracked file notes.txt") {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestMaintainerPushToPRBranchStopsBabysit(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	other := filepath.Join(e.root, "maint")
+	gitRun(t, e.root, "clone", "-q", "-b", job.Branch, e.fork, other)
+	if err := os.WriteFile(filepath.Join(other, "m.txt"), []byte("m"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, other, "add", "-A")
+	gitRun(t, other, "-c", "user.name=m", "-c", "user.email=m@example.com", "commit", "-q", "-m", "maintainer fix")
+	gitRun(t, other, "push", "-q", "origin", job.Branch)
+	before := e.readAgents().ImplementCalls
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "fork branch moved") || e.readAgents().ImplementCalls != before {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
 	}
 }
 

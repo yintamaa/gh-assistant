@@ -123,13 +123,13 @@ func (e *Engine) ensureCheckout(ctx context.Context, jc *jobCtx) error {
 // checkOrigin makes sure the checkout's origin is the profile's upstream,
 // before anything is read from it or claimed on its behalf.
 func (e *Engine) checkOrigin(ctx context.Context, jc *jobCtx) error {
-	want := "https://github.com/" + jc.prof.Upstream
-	raw := jc.gh.ConfigValue(ctx, jc.checkout, "remote.origin.url")
-	expanded, _ := jc.gh.RemoteURL(ctx, jc.checkout, "origin")
-	if sameRemote(raw, want) || sameRemote(expanded, want) {
+	want := e.upstreamURL(jc.prof.Upstream)
+	// The effective URL (after insteadOf rewriting) is what fetch uses.
+	effective, err := jc.gh.RemoteURL(ctx, jc.checkout, "origin")
+	if err == nil && sameRemote(effective, want) {
 		return nil
 	}
-	return block("checkout %s has origin %q, not %s; fix profile.checkout or the remote", jc.checkout, raw, jc.prof.Upstream)
+	return block("checkout %s fetches origin from %q, not %s; fix profile.checkout or the remote", jc.checkout, effective, jc.prof.Upstream)
 }
 
 // filters re-reads the issue and applies the scan hard filters, ignoring
@@ -356,6 +356,13 @@ const maxVerifyAttempts = 2
 func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementContext, fallbackMsg string) (implementAnswer, error) {
 	job := jc.job
 	var ans implementAnswer
+	// skip holds untracked files that are not the agent's: verify output
+	// from earlier runs. Only the agent's changes are committed.
+	skip := map[string]bool{}
+	for _, a := range job.Artifacts {
+		skip[a] = true
+	}
+	var paths []string
 	for attempt := 1; ; attempt++ {
 		prompt := prompts.Implement(e.issueFor(ctx, jc), jc.promptProfile(), ctxt)
 		used, err := e.agent(ctx, jc, "implement", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ImplementSchema, Write: true}, &ans)
@@ -363,7 +370,30 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 			return ans, err
 		}
 		job.Implementer = &used
+		changed, _, err := jc.gh.Status(ctx, job.Worktree)
+		if err != nil {
+			return ans, err
+		}
+		paths = paths[:0]
+		for _, p := range changed {
+			if !skip[p] {
+				paths = append(paths, p)
+			}
+		}
 		out, err := e.verify(ctx, jc)
+		_, untracked, serr := jc.gh.Status(ctx, job.Worktree)
+		if serr != nil {
+			return ans, serr
+		}
+		agentPaths := map[string]bool{}
+		for _, p := range paths {
+			agentPaths[p] = true
+		}
+		for _, u := range untracked {
+			if !agentPaths[u] {
+				skip[u] = true // created by verify
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -384,15 +414,19 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 	if msg == "" {
 		msg = fallbackMsg
 	}
-	dirty, err := jc.gh.Dirty(ctx, job.Worktree)
-	if err != nil {
-		return ans, err
-	}
 	merging, _ := jc.gh.RevParse(ctx, job.Worktree, "MERGE_HEAD")
-	if dirty || merging != "" {
-		if err := jc.gh.Commit(ctx, job.Worktree, msg+"\n"); err != nil {
+	if len(paths) > 0 || merging != "" {
+		if err := jc.gh.Commit(ctx, job.Worktree, msg+"\n", paths); err != nil {
 			return ans, err
 		}
+	}
+	// What is left untracked now is verify output; remember it so a resumed
+	// stage can tell it from files someone else added.
+	if _, untracked, err := jc.gh.Status(ctx, job.Worktree); err == nil {
+		job.Artifacts = untracked
+	}
+	if head, err := jc.gh.HeadSHA(ctx, job.Worktree); err == nil {
+		job.VerifiedSHA = head
 	}
 	return ans, nil
 }
@@ -547,11 +581,28 @@ func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]sta
 				lastErr = err
 				continue
 			}
-			out := make([]state.Finding, 0, len(found))
-			for _, f := range found {
-				out = append(out, state.Finding{Severity: f.Severity, Title: f.Title, File: f.File, Line: f.Line, Detail: f.Detail})
+			if len(found) > 0 {
+				out := make([]state.Finding, 0, len(found))
+				for _, f := range found {
+					out = append(out, state.Finding{Severity: f.Severity, Title: f.Title, File: f.File, Line: f.Line, Detail: f.Detail})
+				}
+				return out, nil
 			}
-			return out, nil
+			// No findings in free text: confirm with a structured review by
+			// the same model before calling the change clean.
+			job2 := *job
+			job2.Executions = map[string]agents.Execution{"review": ex}
+			job2.Fallbacks = nil
+			var ans reviewAnswer
+			sub := &jobCtx{job: &job2, prof: jc.prof, gh: jc.gh, w: jc.w, checkout: jc.checkout, issue: jc.issue}
+			prompt := prompts.ReviewInRepo(e.issueFor(ctx, jc), jc.promptProfile(), base)
+			if _, err := e.agent(ctx, sub, "review", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ReviewSchema}, &ans); err != nil {
+				job.Attempts = job2.Attempts
+				lastErr = err
+				continue
+			}
+			job.Attempts = job2.Attempts
+			return ans.Findings, nil
 		}
 		diff, err := jc.gh.Diff(ctx, job.Worktree, base)
 		if err != nil {
@@ -603,6 +654,9 @@ type prAnswer struct {
 // resolved reports that, so the caller can have the result reviewed.
 func (e *Engine) updateBranch(ctx context.Context, jc *jobCtx) (resolved bool, err error) {
 	job, prof := jc.job, jc.prof
+	if err := e.checkOrigin(ctx, jc); err != nil {
+		return false, err
+	}
 	if err := jc.gh.Fetch(ctx, job.Worktree, "origin", prof.DefaultBranch); err != nil {
 		return false, err
 	}
@@ -658,7 +712,7 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 			return nil
 		}
 		// A clean merge of the base branch does not change what was reviewed.
-		job.ReviewedSHA = merged
+		job.ReviewedSHA, job.VerifiedSHA = merged, merged
 	}
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
 		return err

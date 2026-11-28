@@ -120,7 +120,17 @@ func (e *Engine) babysitOnce(ctx context.Context) {
 	for i := range jobs {
 		job := &jobs[i]
 		// Only repositories listed in `repos` are acted on.
-		if job.Terminal() || job.Status == state.StatusBlocked || !selected[job.Repo] {
+		if job.Terminal() || !selected[job.Repo] {
+			continue
+		}
+		if job.Status == state.StatusBlocked {
+			// A blocked job is not re-run, but its live claim is still
+			// renewed until a person releases it.
+			if job.HoldsClaim() {
+				if err := e.Maintain(ctx, job); err != nil {
+					e.printf("watch: %s: %v", job.ID, err)
+				}
+			}
 			continue
 		}
 		var err error

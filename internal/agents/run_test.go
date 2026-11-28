@@ -32,7 +32,7 @@ func TestCodexAndClaudeArgs(t *testing.T) {
 }
 
 func TestValidateAnswer(t *testing.T) {
-	schema := []byte(`{"type":"object","properties":{"fit":{"type":"boolean"},"size":{"type":"string","enum":["S","M","L"]},
+	schema := []byte(`{"type":"object","additionalProperties":false,"properties":{"fit":{"type":"boolean"},"size":{"type":"string","enum":["S","M","L"]},
 		"findings":{"type":"array","items":{"type":"object","properties":{"line":{"type":"integer"}},"required":["line"]}}},
 		"required":["fit","size","findings"]}`)
 	good := `{"fit":true,"size":"S","findings":[{"line":3}]}`
@@ -40,7 +40,8 @@ func TestValidateAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{`{}`, `{"fit":"yes","size":"S","findings":[]}`, `{"fit":true,"size":"XL","findings":[]}`,
-		`{"fit":true,"size":"S","findings":[{"line":1.5}]}`, `{"fit":true,"size":"S","findings":{}}`, `[]`} {
+		`{"fit":true,"size":"S","findings":[{"line":1.5}]}`, `{"fit":true,"size":"S","findings":{}}`, `[]`,
+		`{"fit":true,"size":"S","findings":[],"Findings":[]}`} {
 		if err := ValidateAnswer(schema, json.RawMessage(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
@@ -83,19 +84,5 @@ Some trailing text.`
 	}
 	if got := ParseCodexReview("No issues found."); len(got) != 0 {
 		t.Fatalf("%+v", got)
-	}
-}
-
-func TestCleanVerdict(t *testing.T) {
-	for _, out := range []string{"No issues found.", "Reviewed the change. No issues found.", "I did not find any issues in this change.", "LGTM", "- No bugs found."} {
-		if !CleanVerdict(out) {
-			t.Errorf("not clean: %q", out)
-		}
-	}
-	for _, out := range []string{"No issues in the parser, but the writer loses data.", "There are no issues with naming; however the lock leaks.",
-		"I was unable to finish the review.", "", "The code has no tests. Looks good otherwise"} {
-		if CleanVerdict(out) {
-			t.Errorf("clean: %q", out)
-		}
 	}
 }

@@ -47,6 +47,10 @@ type Engine struct {
 	// AllowWrites enables GitHub writes. Without it the writer refuses
 	// every call, whatever the gates say.
 	AllowWrites bool
+	// UpstreamURL maps "owner/name" to the URL the checkout's origin must
+	// fetch from; nil means https://github.com/<owner>/<name>. Tests point it
+	// at local repositories.
+	UpstreamURL func(upstream string) string
 	// ReadbackDelay is the pause between read-back attempts.
 	ReadbackDelay time.Duration
 	// Timeouts for agent calls and verify commands.
@@ -74,6 +78,13 @@ type discardError struct{ reason string }
 func (e discardError) Error() string { return e.reason }
 
 func discard(format string, args ...any) error { return discardError{fmt.Sprintf(format, args...)} }
+
+func (e *Engine) upstreamURL(upstream string) string {
+	if e.UpstreamURL != nil {
+		return e.UpstreamURL(upstream)
+	}
+	return "https://github.com/" + upstream
+}
 
 func (e *Engine) now() time.Time {
 	if e.Now != nil {
@@ -260,6 +271,21 @@ func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
 			return err
 		} else if dirty && stage != "done" {
 			return block("worktree %s has uncommitted changes; commit, stash or discard them, then re-run", jc.job.Worktree)
+		}
+		// Untracked files other than the pipeline's own verify output would
+		// not be the agent's either.
+		if _, untracked, err := jc.gh.Status(ctx, jc.job.Worktree); err != nil {
+			return err
+		} else if stage != "done" {
+			known := map[string]bool{}
+			for _, a := range jc.job.Artifacts {
+				known[a] = true
+			}
+			for _, u := range untracked {
+				if !known[u] {
+					return block("worktree %s has an untracked file %s that the pipeline did not create; move or remove it, then re-run", jc.job.Worktree, u)
+				}
+			}
 		}
 	}
 	switch stage {

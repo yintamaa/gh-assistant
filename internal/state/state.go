@@ -113,6 +113,17 @@ type BabysitState struct {
 	// Handled holds IDs of review comments, threads and check runs already
 	// acted on.
 	Handled []string `json:"handled,omitempty"`
+	// Pending is a comment batch whose fix is committed but whose push or
+	// reply has not been confirmed yet.
+	Pending *PendingFix `json:"pending,omitempty"`
+}
+
+// PendingFix lets babysit finish a review-comment fix after an interruption.
+type PendingFix struct {
+	Keys    []string `json:"keys"`
+	Reply   string   `json:"reply,omitempty"`
+	ReplyID string   `json:"replyID"`
+	SHA     string   `json:"sha"`
 }
 
 // Job is one issue's pipeline run.
@@ -143,22 +154,27 @@ type Job struct {
 	HeadSHA     string            `json:"headSHA,omitempty"`
 	// ReviewedSHA is the commit the last clean review saw; submit re-reviews
 	// when the branch moved for any reason other than a clean merge.
-	ReviewedSHA string        `json:"reviewedSHA,omitempty"`
-	Rounds      int           `json:"reviewRounds,omitempty"`
-	Log         string        `json:"log,omitempty"`
-	Triage      *Triage       `json:"triage,omitempty"`
-	Claim       *ClaimState   `json:"claim,omitempty"`
-	Findings    []Finding     `json:"findings,omitempty"`
-	Summary     string        `json:"summary,omitempty"`
-	CommitMsg   string        `json:"commitMessage,omitempty"`
-	PRTitle     string        `json:"prTitle,omitempty"`
-	Intents     []Intent      `json:"intents,omitempty"`
-	Attempts    []Attempt     `json:"attempts,omitempty"`
-	Events      []Event       `json:"events,omitempty"`
-	Babysit     *BabysitState `json:"babysit,omitempty"`
-	Outcome     string        `json:"outcome,omitempty"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	ReviewedSHA string `json:"reviewedSHA,omitempty"`
+	// VerifiedSHA is the last commit whose verify commands passed.
+	VerifiedSHA string `json:"verifiedSHA,omitempty"`
+	// Artifacts are untracked files the pipeline's own verify runs left in
+	// the worktree; any other untracked file stops a resumed stage.
+	Artifacts []string      `json:"artifacts,omitempty"`
+	Rounds    int           `json:"reviewRounds,omitempty"`
+	Log       string        `json:"log,omitempty"`
+	Triage    *Triage       `json:"triage,omitempty"`
+	Claim     *ClaimState   `json:"claim,omitempty"`
+	Findings  []Finding     `json:"findings,omitempty"`
+	Summary   string        `json:"summary,omitempty"`
+	CommitMsg string        `json:"commitMessage,omitempty"`
+	PRTitle   string        `json:"prTitle,omitempty"`
+	Intents   []Intent      `json:"intents,omitempty"`
+	Attempts  []Attempt     `json:"attempts,omitempty"`
+	Events    []Event       `json:"events,omitempty"`
+	Babysit   *BabysitState `json:"babysit,omitempty"`
+	Outcome   string        `json:"outcome,omitempty"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
 }
 
 // maxEvents bounds the history kept in the job file.

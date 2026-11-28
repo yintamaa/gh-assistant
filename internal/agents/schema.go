@@ -7,11 +7,12 @@ import (
 
 // schemaNode is the subset of JSON Schema the prompts use.
 type schemaNode struct {
-	Type       string                 `json:"type"`
-	Enum       []any                  `json:"enum"`
-	Properties map[string]*schemaNode `json:"properties"`
-	Required   []string               `json:"required"`
-	Items      *schemaNode            `json:"items"`
+	Type                 string                 `json:"type"`
+	AdditionalProperties *bool                  `json:"additionalProperties"`
+	Enum                 []any                  `json:"enum"`
+	Properties           map[string]*schemaNode `json:"properties"`
+	Required             []string               `json:"required"`
+	Items                *schemaNode            `json:"items"`
 }
 
 // ValidateAnswer checks an agent's answer against the task schema: types,
@@ -43,6 +44,15 @@ func validateNode(s *schemaNode, v any, path string) error {
 		for _, r := range s.Required {
 			if _, ok := obj[r]; !ok {
 				return fmt.Errorf("%s.%s: missing", path, r)
+			}
+		}
+		// Undeclared keys are rejected, so a case-variant duplicate such as
+		// "Findings" cannot override the validated value when decoded.
+		if s.AdditionalProperties != nil && !*s.AdditionalProperties {
+			for k := range obj {
+				if _, ok := s.Properties[k]; !ok {
+					return fmt.Errorf("%s.%s: unexpected property", path, k)
+				}
 			}
 		}
 		for k, sub := range s.Properties {
