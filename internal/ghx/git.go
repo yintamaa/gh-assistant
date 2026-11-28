@@ -127,11 +127,18 @@ func (c *Client) Rebase(ctx context.Context, dir, ref string) error {
 
 // ConflictFiles lists unmerged paths.
 func (c *Client) ConflictFiles(ctx context.Context, dir string) ([]string, error) {
-	out, err := c.git(ctx, dir, "diff", "--name-only", "--diff-filter=U")
-	if err != nil || out == "" {
+	// -z: raw paths, not quoted escapes, so non-ASCII names open correctly.
+	out, err := c.runner.Run(ctx, dir, "git", "diff", "--name-only", "-z", "--diff-filter=U")
+	if err != nil {
 		return nil, err
 	}
-	return strings.Split(out, "\n"), nil
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
 }
 
 // HeadSHA returns the commit at HEAD.

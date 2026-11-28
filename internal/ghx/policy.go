@@ -158,11 +158,16 @@ func checkPush(args []string, p Policy, refuse func(string) error) error {
 	for _, a := range args {
 		switch {
 		case a == "--no-follow-tags":
+		case a == "--force-with-lease":
+			return refuse("--force-with-lease needs refs/heads/<branch>:<sha>")
 		case strings.HasPrefix(a, "--force-with-lease="):
 			if lease != "" {
 				return refuse("repeated --force-with-lease")
 			}
 			lease = strings.TrimPrefix(a, "--force-with-lease=")
+			if lease == "" {
+				return refuse("--force-with-lease needs refs/heads/<branch>:<sha>")
+			}
 		case strings.HasPrefix(a, "-"):
 			return refuse("push flag " + a + " is not allowed")
 		default:

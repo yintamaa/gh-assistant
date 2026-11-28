@@ -57,6 +57,7 @@ default. Every write is recorded before it is made and read back before it count
 type app struct {
 	stdout, stderr io.Writer
 	stdin          io.Reader
+	ctx            context.Context
 	interactive    bool
 	readbackDelay  time.Duration
 	catalogTimeout time.Duration
@@ -75,7 +76,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	a := &app{stdout: stdout, stderr: stderr, stdin: os.Stdin, interactive: interactiveStdin(), readbackDelay: 2 * time.Second,
+	a := &app{ctx: ctx, stdout: stdout, stderr: stderr, stdin: os.Stdin, interactive: interactiveStdin(), readbackDelay: 2 * time.Second,
 		home: config.Home(), client: ghx.NewClient(runner)}
 	global := flag.NewFlagSet("gh-assistant", flag.ContinueOnError)
 	global.SetOutput(stderr)

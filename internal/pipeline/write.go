@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -193,13 +195,15 @@ func (e *Engine) comment(ctx context.Context, jc *jobCtx, id string, number int,
 
 var nonKeyRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
-// intentKey makes a string safe for an intent ID.
+// intentKey makes a string safe for an intent ID. A digest of the original
+// keeps names that differ only in punctuation or after the cut distinct.
 func intentKey(s string) string {
-	s = nonKeyRe.ReplaceAllString(s, "-")
-	if len(s) > 60 {
-		s = s[:60]
+	sum := sha256.Sum256([]byte(s))
+	k := nonKeyRe.ReplaceAllString(s, "-")
+	if len(k) > 48 {
+		k = k[:48]
 	}
-	return strings.Trim(s, "-")
+	return strings.Trim(k, "-") + "-" + hex.EncodeToString(sum[:4])
 }
 
 // push pushes HEAD of the worktree to the fork branch, once per sha. A
@@ -216,6 +220,11 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 	}
 	if sha != job.VerifiedSHA {
 		return block("refusing to push %s: it is not the verified commit (%s)", short(sha), short(job.VerifiedSHA))
+	}
+	// The remote's URLs may have changed since the stage started (agents
+	// and scripts ran meanwhile): check them again right before writing.
+	if err := e.ensureForkRemote(ctx, jc); err != nil {
+		return err
 	}
 	remoteSHA, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, prof.ForkRemote, job.Branch)
 	if err != nil {

@@ -308,6 +308,18 @@ func (e *Engine) maintainClaim(ctx context.Context, jc *jobCtx) error {
 	if e.now().Sub(last) < time.Duration(hours)*time.Hour {
 		return nil
 	}
+	// Renew only a claim that is still ours: someone may have taken over
+	// while nothing ran, or the claim may have been released by hand.
+	if _, excluded, err := e.filters(ctx, jc); err != nil {
+		return err
+	} else if len(excluded) > 0 {
+		return block("not renewing the claim: %s", strings.Join(excluded, "; "))
+	}
+	if _, found, err := e.findMarked(ctx, jc, "claim", job.Issue); err != nil {
+		return err
+	} else if !found {
+		return block("our claim comment is no longer on the issue; not renewing it")
+	}
 	n := job.Claim.Renewals + 1
 	body := fmt.Sprintf("Update: still working on this (stage: %s).", job.Stage)
 	if _, err := e.comment(ctx, jc, fmt.Sprintf("renew-%d", n), job.Issue, body, false); err != nil {
@@ -582,9 +594,14 @@ func (e *Engine) snapshotContent(ctx context.Context, jc *jobCtx) (contentSnapsh
 			continue
 		}
 		h := sha256.New()
-		if f, err := os.Open(filepath.Join(jc.job.Worktree, u)); err == nil {
-			_, _ = io.Copy(h, io.LimitReader(f, 16<<20))
-			f.Close()
+		f, err := os.Open(filepath.Join(jc.job.Worktree, u))
+		if err != nil {
+			return snap, fmt.Errorf("fingerprint %s: %w", u, err)
+		}
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return snap, fmt.Errorf("fingerprint %s: %w", u, err)
 		}
 		snap.files[u] = hex.EncodeToString(h.Sum(nil))
 	}

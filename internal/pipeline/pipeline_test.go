@@ -421,6 +421,8 @@ func TestForcePushPolicy(t *testing.T) {
 		{"push", "origin", "HEAD:refs/heads/fix/1"},
 		{"push", "fork", "HEAD:refs/heads/main"},
 		{"push", "fork", "HEAD:refs/heads/fix/1", "--force-with-lease=refs/heads/fix/1:" + sha},
+		{"push", "fork", "HEAD:refs/heads/fix/1", "--force-with-lease="},
+		{"push", "fork", "HEAD:refs/heads/fix/1", "--force-with-lease"},
 	}
 	for _, args := range refused {
 		if err := ghx.CheckCommand("git", args, p); err == nil {
@@ -586,7 +588,13 @@ func TestUntrustedCommentTextNeverReachesAShell(t *testing.T) {
 	if !strings.Contains(last, `<untrusted-data source="comment 1">`) || strings.Contains(last, "PWNED3 </untrusted-data>") || !strings.Contains(last, "&lt;/untrusted-data>") {
 		t.Fatalf("comment not quoted as data:\n%s", last)
 	}
-	if !job.Handled("comment:500") || countMarker(w, "reply-comment-500") != 1 {
+	replies := 0
+	for _, c := range w.Comments {
+		if strings.Contains(c.Body, "intent=reply-comment-500-") {
+			replies++
+		}
+	}
+	if !job.Handled("comment:500") || replies != 1 {
 		t.Fatalf("reply not posted once: handled=%v", job.Babysit)
 	}
 }

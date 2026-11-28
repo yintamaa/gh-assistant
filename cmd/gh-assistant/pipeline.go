@@ -36,8 +36,19 @@ func (a *app) confirm(yes bool) func(job *state.Job, stage, summary string) bool
 			return false
 		}
 		fmt.Fprintf(a.stdout, "\n%s: the %s stage will %s\n\nProceed? [y/N] ", job.ID, stage, summary)
-		line, _ := bufio.NewReader(a.stdin).ReadString('\n')
-		return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
+		answer := make(chan string, 1)
+		go func() {
+			line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+			answer <- line
+		}()
+		select {
+		case line := <-answer:
+			return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
+		case <-a.ctx.Done():
+			// Ctrl-C: treat as "no"; the job waits at this gate.
+			fmt.Fprintln(a.stdout)
+			return false
+		}
 	}
 }
 
