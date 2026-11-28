@@ -210,8 +210,8 @@ config parser and writes it atomically.
   visible.
 - **Board sections.** A job is in *Needs you* when it has a pending gate or is stopped for a person (the count in the
   sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR whose checks
-  pass with no requested changes or conflicts, and *In progress* otherwise (a failing check or requested changes go
-  back to implement). The rule lives in one function (`lane` in `assets/js/fmt.js`) so the chips, sections and counts
+  were read and all pass (none pending), with no requested changes or conflicts, and *In progress* otherwise (a PR not
+  read yet, running or failing checks, requested changes or conflicts may still go back to implement). The rule lives in one function (`lane` in `assets/js/fmt.js`) so the chips, sections and counts
   agree. State is shown by shape as well as color: a ringed dot needs you, a turning arc is at work, a clock waits on
   others, a check is done, an alert is stopped. The visual language (neutral surfaces, hairline strokes, 14 px card
   radius, these state colors) follows the design system of Persona, an MIT-licensed agent app.

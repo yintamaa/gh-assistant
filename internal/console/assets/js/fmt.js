@@ -132,19 +132,23 @@ export const LANES = [
   { id: 'done', label: 'Done', dot: 'done' },
 ];
 
-function prTrouble(s) {
-  return Boolean(s && ((s.checksRead && s.checksFailed > 0) || s.reviewDecision === 'CHANGES_REQUESTED' || s.mergeable === 'CONFLICTING'));
+// prSettled says an open pull request has nothing left for the agent: its
+// checks were read and none is failing or still running, and no review
+// asks for changes and nothing conflicts.
+function prSettled(s) {
+  return Boolean(s && s.state === 'OPEN' && s.checksRead && s.checksFailed === 0 && s.checksPending === 0 &&
+    s.reviewDecision !== 'CHANGES_REQUESTED' && s.mergeable !== 'CONFLICTING');
 }
 
-// lane says which Board section a job belongs to. An open pull request
-// whose checks pass and that has nothing left for the agent waits on the
-// maintainers; one with failing checks, requested changes or conflicts is
-// still in progress, since babysit hands it back to implement.
+// lane says which Board section a job belongs to. A babysat pull request
+// waits on the maintainers only once it is settled; one not read yet, with
+// checks running or failing, requested changes or conflicts is still in
+// progress, since babysit may hand it back to implement.
 export function lane(j) {
   if (j.needsYou) return 'needs';
   if (j.column === 'done') return 'done';
   const running = j.console && j.console.running;
-  if (j.stage === 'babysit' && j.status === 'active' && !running && !prTrouble(j.prSummary)) return 'waiting';
+  if (j.stage === 'babysit' && j.status === 'active' && !running && prSettled(j.prSummary)) return 'waiting';
   return 'progress';
 }
 

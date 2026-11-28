@@ -9,7 +9,7 @@ const DONE_LIMIT = 6;
 
 // Survives polling and navigation: the chosen filters and what is being
 // typed or run on a stopped card.
-const ui = { filter: 'all', repo: '', query: '', allDone: false, abandoning: null, notes: {}, busy: {} };
+const ui = { filter: 'all', repo: '', query: '', allDone: false, abandoning: null, draft: '', notes: {}, busy: {} };
 
 function matches(j) {
   if (ui.repo && j.upstream !== ui.repo) return false;
@@ -31,7 +31,7 @@ function refLine(j, note) {
 function rowLink(j) {
   const word = stateWord(j);
   const title = j.title || '(title not read yet)';
-  return h('a', { class: 'wrow', href: `#/jobs/${encodeURIComponent(j.id)}`, 'aria-label': `${title}. ${word.text}. ${j.upstream} issue ${j.issue}` },
+  return h('a', { class: 'wrow', href: `#/jobs/${encodeURIComponent(j.id)}`, 'data-key': `row:${j.id}`, 'aria-label': `${title}. ${word.text}. ${j.upstream} issue ${j.issue}` },
     mark(j),
     h('div', { class: 'wrow-main' },
       h('div', { class: 'wrow-line1' },
@@ -41,6 +41,21 @@ function rowLink(j) {
     h('div', { class: 'wrow-aside' },
       h('time', { datetime: j.updatedAt, title: stamp(j.updatedAt) }, ago(j.updatedAt)),
       icon('chevron')));
+}
+
+// keepFocus redraws a container and puts the focus (and the caret of a
+// text field) back on the element with the same data-key, so a poll does
+// not take the keyboard away from a row, a button or a half-typed reason.
+function keepFocus(container, redraw) {
+  const active = document.activeElement;
+  const key = active && container.contains(active) ? active.getAttribute('data-key') : null;
+  const caret = key && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+  redraw();
+  if (!key) return;
+  const next = [...container.querySelectorAll('[data-key]')].find((el) => el.getAttribute('data-key') === key);
+  if (!next) return;
+  next.focus();
+  if (caret) next.setSelectionRange(caret[0], caret[1]);
 }
 
 function focusAbandon() {
@@ -62,6 +77,7 @@ function stoppedCard(j, redraw, reload) {
       await fn();
       ui.notes[j.id] = { text: done };
       ui.abandoning = null;
+      ui.draft = '';
     } catch (err) {
       ui.notes[j.id] = { text: err.message, bad: true };
     }
@@ -71,18 +87,23 @@ function stoppedCard(j, redraw, reload) {
   const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), 'Resumed. Confirm gates still wait for approval.');
   const parts = [rowLink(j)];
   if (ui.abandoning === j.id) {
-    const reason = h('input', { type: 'text', id: 'abandon-reason', placeholder: 'Reason, posted after "Abandon:"', maxlength: '500', 'aria-label': 'Reason for abandoning' });
-    const cancel = () => { ui.abandoning = null; redraw(); };
+    // The typed reason lives in ui.draft, so a redraw (a poll, a failed
+    // submit) keeps it.
+    const reason = h('input', { type: 'text', id: 'abandon-reason', 'data-key': `reason:${j.id}`, value: ui.draft, placeholder: 'Reason, posted after "Abandon:"', maxlength: '500', 'aria-label': 'Reason for abandoning',
+      on: { input: (e) => { ui.draft = e.target.value; } } });
+    const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.notes[j.id] = null; redraw(); };
     const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandoning.');
     reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
     parts.push(h('div', { class: 'wrow-confirm' }, reason,
-      h('button', { class: 'btn small danger', type: 'button', disabled: busy, on: { click: submit } }, 'Abandon'),
-      h('button', { class: 'btn small quiet', type: 'button', on: { click: cancel } }, 'Cancel')));
-    parts.push(h('div', { class: 'wrow-actions' }, h('span', { class: 'hint' }, 'If a claim is live, "Abandon: <reason>" is posted on the issue.')));
+      h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy, on: { click: submit } }, 'Abandon'),
+      h('button', { class: 'btn small quiet', type: 'button', 'data-key': `abandon-cancel:${j.id}`, on: { click: cancel } }, 'Cancel')));
+    parts.push(h('div', { class: 'wrow-actions' }, note && note.bad
+      ? h('span', { class: 'msg', role: 'alert' }, note.text)
+      : h('span', { class: 'hint' }, 'If a claim is live, "Abandon: <reason>" is posted on the issue.')));
   } else {
     parts.push(h('div', { class: 'wrow-actions' },
-      h('button', { class: 'linkbtn', type: 'button', disabled: running || busy, on: { click: resume } }, icon('resume', 'sm'), busy ? 'Working…' : 'Resume'),
-      h('button', { class: 'linkbtn', type: 'button', disabled: running || busy, on: { click: () => { ui.abandoning = j.id; redraw(); focusAbandon(); } } }, icon('close', 'sm'), 'Abandon…'),
+      h('button', { class: 'linkbtn', type: 'button', 'data-key': `resume:${j.id}`, disabled: running || busy, on: { click: resume } }, icon('resume', 'sm'), busy ? 'Working…' : 'Resume'),
+      h('button', { class: 'linkbtn', type: 'button', 'data-key': `abandon:${j.id}`, disabled: running || busy, on: { click: () => { ui.abandoning = j.id; ui.draft = ''; ui.notes[j.id] = null; redraw(); focusAbandon(); } } }, icon('close', 'sm'), 'Abandon…'),
       note ? h('span', { class: 'msg', role: 'status' }, note.text) : null));
   }
   return h('div', { class: 'wcard danger' }, parts);
@@ -165,9 +186,13 @@ export async function renderBoard(root, ctx) {
     const repos = new Set(data.jobs.map((j) => j.upstream)).size;
     ctx.setContext('Board', data.jobs.length ? `${open} open ${open === 1 ? 'job' : 'jobs'} · ${repos} ${repos === 1 ? 'repository' : 'repositories'}` : '');
 
-    const errors = data.errors || [];
-    notices.hidden = !errors.length;
-    clear(notices, errors.length ? h('div', { class: 'notice warn' }, 'Some job files could not be read:', h('ul', null, errors.map((e) => h('li', null, e)))) : null);
+    // An open Abandon form belongs to a card that is shown; once filters
+    // hide the card or the job is no longer stopped, the form is dropped.
+    const shownStopped = ui.filter === 'all' || ui.filter === 'needs' ? groups.needs.filter((j) => j.needsYou === 'stopped').map((j) => j.id) : [];
+    if (ui.abandoning && !shownStopped.includes(ui.abandoning)) {
+      ui.abandoning = null;
+      ui.draft = '';
+    }
     const lanes = LANES.filter((l) => (ui.filter === 'all' ? groups[l.id].length > 0 : ui.filter === l.id));
     const sections = lanes.map((l) => (groups[l.id].length
       ? section(l, groups[l.id], drawList, reload)
@@ -178,7 +203,13 @@ export async function renderBoard(root, ctx) {
       sections.push(h('div', { class: 'panel empty' }, h('strong', null, 'No jobs match'), h('div', null, 'Nothing matches the repository and words chosen. ',
         h('button', { class: 'btn small', type: 'button', on: { click: () => { ui.repo = ''; ui.query = ''; ui.filter = 'all'; search.value = ''; repoSelect.value = ''; drawList(); } } }, 'Clear filters'))));
     }
-    clear(list, sections);
+    keepFocus(list, () => clear(list, sections));
+  }
+
+  function paintNotices() {
+    const errors = data.errors || [];
+    notices.hidden = !errors.length;
+    clear(notices, errors.length ? h('div', { class: 'notice warn' }, 'Some job files could not be read:', h('ul', null, errors.map((e) => h('li', null, e)))) : null);
   }
 
   async function reload() {
@@ -187,9 +218,12 @@ export async function renderBoard(root, ctx) {
   }
 
   function draw() {
+    paintNotices();
     if (!data.jobs.length) {
       ctx.setContext('Board', '');
-      clear(root, notices, onboarding());
+      // Job files that exist but cannot be read are not "no jobs yet".
+      clear(root, h('div', { class: 'board' }, notices, notices.hidden ? onboarding()
+        : h('div', { class: 'panel empty' }, h('strong', null, 'No job could be read'), 'Fix or remove the files listed above, then refresh.')));
       repoKey = '';
       return;
     }
@@ -201,8 +235,6 @@ export async function renderBoard(root, ctx) {
   draw();
   return async (ov) => {
     data = ov;
-    // Never redraw under someone typing a reason.
-    if (ui.abandoning) return;
     draw();
   };
 }
