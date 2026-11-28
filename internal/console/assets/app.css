@@ -117,7 +117,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 pre { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 
 /* ---- icons: a mask over currentColor, so they take the text color ---- */
 

@@ -209,12 +209,14 @@ config parser and writes it atomically.
   catalogs), Watch (heartbeat, last scan, candidates and skip reasons). The page polls the JSON API every 4 s while
   visible.
 - **Board sections.** A job is in *Needs you* when it has a pending gate or is stopped for a person (the count in the
-  sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR whose checks
-  were read and all pass (none pending), with no requested changes or conflicts, and *In progress* otherwise (a PR not
-  read yet, running or failing checks, requested changes or conflicts may still go back to implement). The rule lives in one function (`lane` in `assets/js/fmt.js`) so the chips, sections and counts
-  agree. State is shown by shape as well as color: a ringed dot needs you, a turning arc is at work, a clock waits on
-  others, a check is done, an alert is stopped. The visual language (neutral surfaces, hairline strokes, 14 px card
-  radius, these state colors) follows the design system of Persona, an MIT-licensed agent app.
+  sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR and the last
+  babysit pass finished with every check read and passed (none pending), no requested changes and no conflicts
+  (`prSettled` in the job view), and *In progress* otherwise: a PR not read yet, a pass that failed part way, running
+  or failing checks, requested changes or conflicts may still need the agent. The sections come from one function
+  (`lane` in `assets/js/fmt.js`), so the chips, sections and counts agree. State is shown by shape as well as
+  color: a ringed dot needs you, a turning arc is at work, a clock waits on others, a check is done, an alert is
+  stopped. The visual language (neutral surfaces, hairline strokes, 14 px card radius, these state colors) follows
+  the design system of Persona, an MIT-licensed agent app.
 - **Approval binds to the text.** The page sends the gate's token (a digest of its stage, kind, text and preparation
   time). Under the job's lock the engine approves only a gate with that token; if it was prepared again meanwhile,
   nothing is approved, and the run stops before doing anything if the approved stage is not the first one it reaches

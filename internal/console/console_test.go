@@ -329,6 +329,12 @@ func TestReadEndpoints(t *testing.T) {
 	if byID["gizmo-cli-92"].Column != "implement" || byID["gizmo-cli-64"].Column != "done" || byID["widgets-377"].Column != "done" {
 		t.Fatalf("columns %+v", byID)
 	}
+	// Only a babysat PR with nothing left for the agent waits on maintainers.
+	for id, want := range map[string]bool{"telemetry-sdk-1561": true, "gizmo-cli-88": true, "telemetry-sdk-1530": false, "telemetry-sdk-1502": false, "gizmo-cli-77": false, "gizmo-cli-64": false} {
+		if got := byID[id].PRSettled; got != want {
+			t.Errorf("%s prSettled = %v, want %v", id, got, want)
+		}
+	}
 	// A board row's second line is the newest event.
 	if e := byID["gizmo-cli-92"].Latest; e == nil || e.Message != "round 1: 1 findings, back to implement" {
 		t.Fatalf("latest event %+v", e)
@@ -862,5 +868,34 @@ func TestProfileNamedSettingsCanBeEdited(t *testing.T) {
 	h.getJSON("/api/repos", &repos)
 	if code := h.post("/api/profiles/settings", map[string]any{"version": repos.Version, "scanKeywords": []string{"config"}}, nil); code != 200 {
 		t.Fatalf("profile settings: %d", code)
+	}
+}
+
+func TestPRSettled(t *testing.T) {
+	now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	green := func() *state.PRSummary {
+		return &state.PRSummary{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED", ChecksPassed: 5, ChecksRead: true, CheckedAt: now}
+	}
+	cases := []struct {
+		name string
+		edit func(b *state.BabysitState)
+		want bool
+	}{
+		{"open, checks passed, pass finished", func(b *state.BabysitState) {}, true},
+		{"no summary yet", func(b *state.BabysitState) { b.PR = nil }, false},
+		{"checks not read", func(b *state.BabysitState) { b.PR.ChecksRead = false }, false},
+		{"checks running", func(b *state.BabysitState) { b.PR.ChecksPending = 1 }, false},
+		{"checks failing", func(b *state.BabysitState) { b.PR.ChecksFailed = 1 }, false},
+		{"changes requested", func(b *state.BabysitState) { b.PR.ReviewDecision = "CHANGES_REQUESTED" }, false},
+		{"conflicts", func(b *state.BabysitState) { b.PR.Mergeable = "CONFLICTING" }, false},
+		{"merged", func(b *state.BabysitState) { b.PR.State = "MERGED" }, false},
+		{"pass failed after reading checks", func(b *state.BabysitState) { b.LastCheck = now.Add(-time.Hour) }, false},
+	}
+	for _, c := range cases {
+		b := &state.BabysitState{PR: green(), LastCheck: now.Add(time.Second)}
+		c.edit(b)
+		if got := prSettled(b); got != c.want {
+			t.Errorf("%s: prSettled = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

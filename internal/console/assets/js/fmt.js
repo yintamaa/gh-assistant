@@ -132,23 +132,16 @@ export const LANES = [
   { id: 'done', label: 'Done', dot: 'done' },
 ];
 
-// prSettled says an open pull request has nothing left for the agent: its
-// checks were read and none is failing or still running, and no review
-// asks for changes and nothing conflicts.
-function prSettled(s) {
-  return Boolean(s && s.state === 'OPEN' && s.checksRead && s.checksFailed === 0 && s.checksPending === 0 &&
-    s.reviewDecision !== 'CHANGES_REQUESTED' && s.mergeable !== 'CONFLICTING');
-}
-
 // lane says which Board section a job belongs to. A babysat pull request
-// waits on the maintainers only once it is settled; one not read yet, with
-// checks running or failing, requested changes or conflicts is still in
-// progress, since babysit may hand it back to implement.
+// waits on the maintainers only once the server calls it settled (prSettled:
+// the last babysit pass finished, checks read and all passed, no changes
+// requested, no conflicts); otherwise it is still in progress, since babysit
+// may hand it back to implement or has to run again.
 export function lane(j) {
   if (j.needsYou) return 'needs';
   if (j.column === 'done') return 'done';
   const running = j.console && j.console.running;
-  if (j.stage === 'babysit' && j.status === 'active' && !running && prSettled(j.prSummary)) return 'waiting';
+  if (j.prSettled && !running) return 'waiting';
   return 'progress';
 }
 
@@ -169,10 +162,11 @@ export function stateWord(j) {
     if (s && s.checksRead && s.checksFailed > 0) return { text: 'CI failing', tone: 'bad' };
     if (s && s.mergeable === 'CONFLICTING') return { text: 'Merge conflicts', tone: 'bad' };
     if (s && s.reviewDecision === 'CHANGES_REQUESTED') return { text: 'Changes requested', tone: 'bad' };
-    if (s && s.reviewDecision === 'APPROVED') return { text: 'Approved, awaiting merge', tone: '' };
     if (s && s.checksRead && s.checksPending > 0) return { text: 'Checks running', tone: '' };
-    if (s && s.reviewDecision === 'REVIEW_REQUIRED') return { text: 'Review requested', tone: '' };
-    return { text: 'Pull request open', tone: '' };
+    if (!j.prSettled) return { text: s && s.checksRead ? 'Checking again' : 'Pull request open', tone: '' };
+    if (s.reviewDecision === 'APPROVED') return { text: 'Approved, awaiting merge', tone: '' };
+    if (s.reviewDecision === 'REVIEW_REQUIRED') return { text: 'Review requested', tone: '' };
+    return { text: 'Awaiting review', tone: '' };
   }
   const word = STAGE_WORDS[j.stage] || j.stage;
   if ((j.stage === 'implement' || j.stage === 'review') && j.reviewRounds) return { text: `${word} · round ${j.reviewRounds + 1}`, tone: '' };

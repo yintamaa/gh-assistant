@@ -76,8 +76,11 @@ function stoppedCard(j, redraw, reload) {
     try {
       await fn();
       ui.notes[j.id] = { text: done };
-      ui.abandoning = null;
-      ui.draft = '';
+      // Another card's open form and draft are not this action's to drop.
+      if (ui.abandoning === j.id) {
+        ui.abandoning = null;
+        ui.draft = '';
+      }
     } catch (err) {
       ui.notes[j.id] = { text: err.message, bad: true };
     }
@@ -93,7 +96,8 @@ function stoppedCard(j, redraw, reload) {
       on: { input: (e) => { ui.draft = e.target.value; } } });
     const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.notes[j.id] = null; redraw(); };
     const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandoning.');
-    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
+    // Enter that picks an input-method candidate is not a submit.
+    reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
     parts.push(h('div', { class: 'wrow-confirm' }, reason,
       h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy, on: { click: submit } }, 'Abandon'),
       h('button', { class: 'btn small quiet', type: 'button', 'data-key': `abandon-cancel:${j.id}`, on: { click: cancel } }, 'Cancel')));

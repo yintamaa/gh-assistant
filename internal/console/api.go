@@ -193,6 +193,9 @@ type jobView struct {
 	UpdatedAt time.Time        `json:"updatedAt"`
 	Console   *runView         `json:"console,omitempty"`
 	Latest    *state.Event     `json:"latest,omitempty"` // the newest event, a board row's second line
+	// PRSettled: babysitting a pull request that has nothing left for the
+	// agent, so the board files it under waiting on maintainers.
+	PRSettled bool `json:"prSettled,omitempty"`
 }
 
 // Columns of the board, in order.
@@ -227,6 +230,7 @@ func (s *Server) view(j *state.Job) jobView {
 	}
 	if j.Babysit != nil {
 		v.PRSummary = j.Babysit.PR
+		v.PRSettled = j.Stage == "babysit" && j.Status == state.StatusActive && prSettled(j.Babysit)
 	}
 	if n := len(j.Events); n > 0 {
 		e := j.Events[n-1]
@@ -244,6 +248,17 @@ func (s *Server) view(j *state.Job) jobView {
 		v.NeedsYou = "stopped"
 	}
 	return v
+}
+
+// prSettled says the last babysit pass finished (a pass records the PR
+// summary when it starts and LastCheck when it ends, so a pass that failed
+// part way leaves LastCheck behind) and found an open pull request whose
+// checks were read and all passed, with no changes requested and no
+// conflicts: nothing is left for the agent until a maintainer acts.
+func prSettled(b *state.BabysitState) bool {
+	p := b.PR
+	return p != nil && p.State == "OPEN" && p.ChecksRead && p.ChecksFailed == 0 && p.ChecksPending == 0 &&
+		p.ReviewDecision != "CHANGES_REQUESTED" && p.Mergeable != "CONFLICTING" && !b.LastCheck.Before(p.CheckedAt)
 }
 
 type overviewView struct {

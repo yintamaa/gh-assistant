@@ -130,7 +130,7 @@ function gateDetail(j, redraw) {
       state.rejecting = null;
       state.message = { text: `Rejected. ${j.repo}#${j.issue} is stopped; nothing was written to GitHub.` };
     }, redraw);
-    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.rejecting = null; redraw(); } });
+    reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.rejecting = null; redraw(); } });
     parts.push(h('div', { class: 'confirm-row' },
       h('label', { class: 'field' }, h('span', null, 'Reject and stop the job. Nothing is written to GitHub.'), reason),
       h('button', { class: 'btn danger', type: 'button', on: { click: submit } }, 'Reject'),
@@ -166,7 +166,7 @@ function stoppedDetail(j, redraw) {
       state.abandoning = null;
       state.message = { text: `Abandoning ${j.repo}#${j.issue}.` };
     }, redraw);
-    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.abandoning = null; redraw(); } });
+    reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.abandoning = null; redraw(); } });
     parts.push(h('div', { class: 'confirm-row' },
       h('label', { class: 'field' }, h('span', null, 'Abandon the job. If a claim is live, "Abandon: <reason>" is posted on the issue.'), reason),
       h('button', { class: 'btn danger', type: 'button', on: { click: submit } }, 'Abandon'),
