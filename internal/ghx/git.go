@@ -158,7 +158,9 @@ func (c *Client) DirtyTracked(ctx context.Context, dir string) (bool, error) {
 // Status lists paths with changes (tracked or untracked) and, separately,
 // the untracked ones, from `git status --porcelain -z`.
 func (c *Client) Status(ctx context.Context, dir string) (changed, untracked []string, err error) {
-	out, err := c.runner.Run(ctx, dir, "git", "status", "--porcelain", "-z")
+	// --untracked-files=all lists files, not collapsed new directories, so an
+	// agent's new file and verify output in the same new directory stay apart.
+	out, err := c.runner.Run(ctx, dir, "git", "status", "--porcelain", "-z", "--untracked-files=all")
 	if err != nil {
 		return nil, nil, err
 	}

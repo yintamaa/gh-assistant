@@ -105,6 +105,7 @@ func TestUsageErrors(t *testing.T) {
 		{"abandon", "demo#1"},
 		{"babysit", "a#1", "b#2"},
 		{"run", "demo#1", "--offline"},
+		{"watch", "demo", "--once"},
 		{"run", "demo#1", "--dry-run", "--yes"},
 	}
 	for _, args := range cases {

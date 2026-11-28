@@ -272,8 +272,12 @@ func (a *app) watch(ctx context.Context, args []string) error {
 	fs := a.newFlags("watch")
 	once := fs.Bool("once", false, "run one scan and one babysit pass, then exit")
 	yes := fs.Bool("yes", false, "approve confirm gates for jobs watch runs")
-	if _, err := parseInterspersed(fs, args); err != nil {
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
+	}
+	if len(pos) > 0 {
+		return usageError{"watch takes no arguments; it covers the repositories listed in `repos`"}
 	}
 	cfg, err := a.loadConfig()
 	if err != nil {

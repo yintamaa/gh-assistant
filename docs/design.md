@@ -149,7 +149,8 @@ data always goes to a human.
    it reads back (an earlier run may have performed the write and crashed before recording it), then persists a
    pending intent, performs the write and reads back again: a comment carrying the job's hidden marker
    (`<!-- gh-assistant job=… intent=… -->`) posted by the viewer, the fork branch at the expected sha
-   (`git ls-remote`), or a PR whose head is `<fork owner>:<branch>`. Only a confirming read-back stores the receipt.
+   (`git ls-remote`), or a PR whose head is `<fork owner>:<branch>` and whose body carries the marker (in any state)
+   or, without it, an open PR against the default branch. Only a confirming read-back stores the receipt.
    A failed or unknown write stays pending and is read back first next time; a write that reports success but does not
    read back is marked `mismatch` and blocks the job.
 3. **Only reviewed commits leave the machine.** `push` refuses any HEAD other than the recorded reviewed commit;

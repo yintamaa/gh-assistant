@@ -42,6 +42,8 @@ var credentialVars = map[string]bool{
 	"GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_ENTERPRISE_TOKEN": true, "GITHUB_ENTERPRISE_TOKEN": true,
 	"SSH_AUTH_SOCK": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true, "GH_CONFIG_DIR": true,
 	"GIT_CONFIG_COUNT": true, "GIT_TERMINAL_PROMPT": true,
+	// These take precedence over core.sshCommand=false.
+	"GIT_SSH_COMMAND": true, "GIT_SSH": true, "GIT_SSH_VARIANT": true,
 }
 
 // SafeEnv returns the current environment without GitHub credentials, for

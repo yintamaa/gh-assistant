@@ -320,6 +320,33 @@ func TestPendingPRIntentReadsBackInsteadOfCreating(t *testing.T) {
 	}
 }
 
+func TestPendingPRIntentRecognisesItsClosedPR(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	job.AddIntent(state.Intent{ID: "pr-create", Kind: "pr-create", Target: "example/demo", CreatedAt: time.Now()})
+	job.Stage = "submit"
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Created, then closed by a maintainer before the receipt was written.
+	e.updateWorld(func(w *world) {
+		w.PRs = append(w.PRs, fakePR{Number: 100, Head: job.Branch, HeadOwner: "bot-login", State: "CLOSED", Body: "Fixes #1\n\n" + marker(job.ID, "pr-create")})
+	})
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if len(e.readWorld().PRs) != 1 || job.Status != state.StatusDone || job.Outcome != "closed without merge" {
+		t.Fatalf("prs=%d status=%s outcome=%s reason=%s", len(e.readWorld().PRs), job.Status, job.Outcome, job.Reason)
+	}
+}
+
 func TestReadbackMismatchStops(t *testing.T) {
 	e := newEnv(t, "")
 	e.updateWorld(func(w *world) { w.Drop = map[string]bool{"issue comment": true} })

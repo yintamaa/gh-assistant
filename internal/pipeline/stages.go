@@ -811,8 +811,16 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 			if err != nil {
 				return "", false, err
 			}
-			// A closed PR that once used the same branch is history, not the
-			// PR this job opens.
+			// Our PR carries the job's marker, whatever its state now (a
+			// maintainer may have closed it before we recorded it). Without
+			// the marker, only an open PR against the default branch counts:
+			// a closed PR that once used the same branch is history.
+			mark := marker(job.ID, "pr-create")
+			for _, pr := range prs {
+				if strings.Contains(pr.Body, mark) {
+					return fmt.Sprintf("%d %s", pr.Number, pr.URL), true, nil
+				}
+			}
 			for _, pr := range prs {
 				if pr.State == "OPEN" && pr.BaseRefName == prof.DefaultBranch {
 					return fmt.Sprintf("%d %s", pr.Number, pr.URL), true, nil
@@ -821,7 +829,8 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 			return "", false, nil
 		},
 		perform: func(ctx context.Context) (string, error) {
-			return jc.w.CreatePR(ctx, job.Upstream, prof.DefaultBranch, head, title, body, false)
+			full := strings.TrimRight(body, "\n") + "\n\n" + marker(job.ID, "pr-create") + "\n"
+			return jc.w.CreatePR(ctx, job.Upstream, prof.DefaultBranch, head, title, full, false)
 		},
 	})
 	if err != nil {
@@ -983,7 +992,9 @@ func hasIssueRef(matches [][]string, issue int) bool {
 func (e *Engine) done(ctx context.Context, jc *jobCtx) error {
 	job := jc.job
 	if job.Worktree != "" && fileExists(job.Worktree) {
-		if dirty, err := jc.gh.Dirty(ctx, job.Worktree); err == nil && !dirty {
+		if err := e.checkWorktree(ctx, jc); err != nil {
+			job.Note(e.now(), "done", "left %s alone: %v", job.Worktree, err)
+		} else if dirty, err := jc.gh.Dirty(ctx, job.Worktree); err == nil && !dirty {
 			if err := jc.gh.WorktreeRemove(ctx, jc.checkout, job.Worktree); err != nil {
 				job.Note(e.now(), "done", "could not remove worktree: %v", err)
 			}

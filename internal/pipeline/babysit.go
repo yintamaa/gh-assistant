@@ -35,6 +35,14 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		job.Stage = "done"
 		return nil
 	}
+	// A PR retargeted at another branch is not what the profile describes.
+	if st.BaseRefName != "" && st.BaseRefName != jc.prof.DefaultBranch {
+		return block("the PR now targets %s instead of %s; update the profile or handle it by hand", st.BaseRefName, jc.prof.DefaultBranch)
+	}
+	// Only now, with the PR still open, is the worktree needed.
+	if err := e.requireWorktree(ctx, jc); err != nil {
+		return err
+	}
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
 		return err
 	}
@@ -52,7 +60,8 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		if err := jc.gh.Fetch(ctx, job.Worktree, jc.prof.ForkRemote, job.Branch); err != nil {
 			return err
 		}
-		if !jc.gh.IsAncestor(ctx, job.Worktree, remote, head) {
+		ownRewrite := jc.prof.ForcePush && remote == job.HeadSHA
+		if !ownRewrite && !jc.gh.IsAncestor(ctx, job.Worktree, remote, head) {
 			// Someone (usually a maintainer) pushed to the PR branch: acting
 			// on the old worktree would fix the wrong version.
 			return block("the fork branch moved to %s, which the worktree does not contain; update the worktree from %s/%s, then re-run", short(remote), jc.prof.ForkRemote, job.Branch)

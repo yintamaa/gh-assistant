@@ -194,13 +194,14 @@ type PRInfo struct {
 	HeadOwner   struct {
 		Login string `json:"login"`
 	} `json:"headRepositoryOwner"`
+	Body string `json:"body"`
 }
 
 // FindPRs returns the PRs in repo (any state) whose head is
 // headOwner:branch.
 func (c *Client) FindPRs(ctx context.Context, repo, headOwner, branch string) ([]PRInfo, error) {
 	out, err := c.runner.Run(ctx, "", "gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20",
-		"--json", "number,url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner")
+		"--json", "number,url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner,body")
 	if err != nil {
 		return nil, err
 	}

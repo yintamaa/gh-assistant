@@ -178,7 +178,7 @@ func (w *world) handle(args []string) (string, int) {
 		var out []map[string]any
 		for _, p := range w.PRs {
 			if p.Head == head {
-				out = append(out, map[string]any{"number": p.Number, "url": w.url("pull", p.Number, 0), "state": p.State, "baseRefName": "main", "headRefName": p.Head, "headRefOid": p.HeadOid, "headRepositoryOwner": map[string]string{"login": p.HeadOwner}})
+				out = append(out, map[string]any{"number": p.Number, "url": w.url("pull", p.Number, 0), "state": p.State, "baseRefName": "main", "headRefName": p.Head, "headRefOid": p.HeadOid, "headRepositoryOwner": map[string]string{"login": p.HeadOwner}, "body": p.Body})
 			}
 		}
 		b, _ := json.Marshal(out)

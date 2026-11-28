@@ -252,40 +252,14 @@ func (e *Engine) settle(job *state.Job, stage string, err error) error {
 }
 
 // worktreeStages act on the job's worktree.
-var worktreeStages = map[string]bool{"implement": true, "review": true, "submit": true, "babysit": true}
+// babysit checks the worktree itself, after it knows the PR is still open;
+// done never needs it.
+var worktreeStages = map[string]bool{"implement": true, "review": true, "submit": true}
 
 func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
-	if worktreeStages[stage] || stage == "done" && fileExists(jc.job.Worktree) {
-		if !fileExists(jc.job.Worktree) {
-			return block("worktree %s is missing", jc.job.Worktree)
-		}
-		// The user may have switched or reused it while the job was paused.
-		if err := e.checkWorktree(ctx, jc); err != nil {
+	if worktreeStages[stage] {
+		if err := e.requireWorktree(ctx, jc); err != nil {
 			return err
-		}
-		// Every pipeline change is committed before a stage ends, so changes
-		// to tracked files found here are someone else's: they would be
-		// committed and pushed by the next `git add -A`. Untracked files are
-		// tolerated (build output from verify).
-		if dirty, err := jc.gh.DirtyTracked(ctx, jc.job.Worktree); err != nil {
-			return err
-		} else if dirty && stage != "done" {
-			return block("worktree %s has uncommitted changes; commit, stash or discard them, then re-run", jc.job.Worktree)
-		}
-		// Untracked files other than the pipeline's own verify output would
-		// not be the agent's either.
-		if _, untracked, err := jc.gh.Status(ctx, jc.job.Worktree); err != nil {
-			return err
-		} else if stage != "done" {
-			known := map[string]bool{}
-			for _, a := range jc.job.Artifacts {
-				known[a] = true
-			}
-			for _, u := range untracked {
-				if !known[u] {
-					return block("worktree %s has an untracked file %s that the pipeline did not create; move or remove it, then re-run", jc.job.Worktree, u)
-				}
-			}
 		}
 	}
 	switch stage {
@@ -307,6 +281,40 @@ func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
 		return e.done(ctx, jc)
 	}
 	return fmt.Errorf("unknown stage %q", stage)
+}
+
+// requireWorktree checks, before a stage touches the worktree, that it is
+// this job's worktree and holds nothing the pipeline did not put there.
+func (e *Engine) requireWorktree(ctx context.Context, jc *jobCtx) error {
+	if !fileExists(jc.job.Worktree) {
+		return block("worktree %s is missing", jc.job.Worktree)
+	}
+	// The user may have switched or reused it while the job was paused.
+	if err := e.checkWorktree(ctx, jc); err != nil {
+		return err
+	}
+	// Every pipeline change is committed before a stage ends, so changes
+	// to tracked files found here are someone else's, and so are untracked
+	// files other than the pipeline's own verify output.
+	if dirty, err := jc.gh.DirtyTracked(ctx, jc.job.Worktree); err != nil {
+		return err
+	} else if dirty {
+		return block("worktree %s has uncommitted changes; commit, stash or discard them, then re-run", jc.job.Worktree)
+	}
+	_, untracked, err := jc.gh.Status(ctx, jc.job.Worktree)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, a := range jc.job.Artifacts {
+		known[a] = true
+	}
+	for _, u := range untracked {
+		if !known[u] {
+			return block("worktree %s has an untracked file %s that the pipeline did not create; move or remove it, then re-run", jc.job.Worktree, u)
+		}
+	}
+	return nil
 }
 
 // summary describes what a confirm gate is approving.

@@ -52,10 +52,11 @@ func TestSafeEnvDropsCredentials(t *testing.T) {
 	t.Setenv("GH_TOKEN", "secret")
 	t.Setenv("GITHUB_TOKEN", "secret")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	t.Setenv("GIT_SSH_COMMAND", "ssh -i /home/me/.ssh/id_secret")
 	t.Setenv("GIT_CONFIG_KEY_0", "url.x.insteadOf")
 	t.Setenv("KEEP_ME", "1")
 	env := strings.Join(SafeEnv("/empty"), "\n")
-	for _, bad := range []string{"secret", "agent.sock", "url.x.insteadOf"} {
+	for _, bad := range []string{"secret", "agent.sock", "url.x.insteadOf", "id_secret"} {
 		if strings.Contains(env, bad) {
 			t.Fatalf("leaked %q", bad)
 		}

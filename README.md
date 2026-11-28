@@ -94,7 +94,7 @@ gh assistant status                              # jobs on disk
 | implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
 | review | A different agent reviews (`codex review --base <default>` for codex reviewers; a run without findings is confirmed by a structured review before it counts as clean). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. If the branch moves after a clean review (an agent resolved conflicts, or you committed), it is reviewed again before submit; changes babysit makes are reviewed before they are pushed. | auto |
 | submit | Merges the latest default branch (rebases only if the profile says so), re-runs verify, pushes to your fork, opens the PR from the template with `Fixes #N`, asks maintainers for labels you cannot add. | **confirm** |
-| babysit | See `babysit` above. Redesign, split or close requests stop the job for you. | auto |
+| babysit | See `babysit` above. Redesign, split or close requests stop the job for you, and so does a PR retargeted at another branch or a push to the PR branch by someone else. | auto |
 | done | Removes the worktree and records the outcome. | auto |
 
 A job stops as `waiting` (gate or limit), `blocked` (needs you; `status` shows why), `discarded` or `done`;
@@ -151,7 +151,8 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   the write, performs it, *reads it back* (the comment is visible, the fork branch is at the expected sha, a PR with
   our head exists) and only then stores a *receipt*. After a crash, timeout or any unknown outcome the next run reads
   back first, so a claim comment or PR is never posted twice. If the read-back disagrees with the write, the job
-  stops for you. Comments carry an invisible `<!-- gh-assistant ... -->` marker so they can be found again.
+  stops for you. Comments and PR descriptions carry an invisible `<!-- gh-assistant ... -->` marker so they can be
+  found again.
 - **Narrow allowlist.** Every `gh`/`git` invocation is checked in `internal/ghx` before a process starts. Reads are
   allowed; writes are limited to `gh issue comment`, `gh pr comment` and `gh pr create` (bodies only via
   `--body-file`), and `git push <fork> <sha>:refs/heads/<branch>`. Force-pushing needs `profile.forcePush` and is

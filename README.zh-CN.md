@@ -79,7 +79,7 @@ gh assistant status                              # 磁盘上的 Job
 | implement | implement agent 先写会失败的测试再修复；运行 profile 的验证命令；提交改动。 | auto |
 | review | 由另一个 agent 评审（codex 评审者用 `codex review --base <默认分支>`，没有发现问题的结果还要经过一次结构化评审确认才算通过）；P0–P2 问题交回 implement，最多 `reviewRounds` 轮，超过就停下交给你。评审通过后分支若有变化（agent 解决了冲突，或你自己提交了改动），submit 前会重新评审；babysit 做的改动在推送前也会先评审。 | auto |
 | submit | 合并最新默认分支（只有 profile 要求才 rebase），重跑验证，推到你的 fork，按模板开 PR 并带 `Fixes #N`，需要但无权添加的标签请维护者加。 | **confirm** |
-| babysit | 见上面的 `babysit`；要求重新设计、拆分或关闭时停下交给你。 | auto |
+| babysit | 见上面的 `babysit`；要求重新设计、拆分或关闭时停下交给你；PR 被改投到其他分支，或有人向 PR 分支推送时也会停下。 | auto |
 | done | 清理 worktree，记录结果。 | auto |
 
 Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`status` 会显示原因）、`discarded` 或 `done`；再次运行会从记录的阶段继续。
@@ -118,7 +118,7 @@ Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`st
 
 ## 安全
 
-- **唯一的写入口和账本。** 所有 GitHub 写操作（issue 评论、PR 评论、推送、开 PR）都经过 `internal/pipeline` 里唯一的 `githubWriter` 接口和同一个函数：写之前先把*意图*记进 Job 文件，执行后*回读核对*（评论可见、fork 分支在预期的 sha、存在以我们分支为 head 的 PR），确认后才记*回执*。崩溃、超时或结果未知时，下次运行先回读，所以认领评论和 PR 不会重复发出；回读与写入不一致时 Job 停下交给你。评论末尾带一个不可见的 `<!-- gh-assistant ... -->` 标记，用于找回。
+- **唯一的写入口和账本。** 所有 GitHub 写操作（issue 评论、PR 评论、推送、开 PR）都经过 `internal/pipeline` 里唯一的 `githubWriter` 接口和同一个函数：写之前先把*意图*记进 Job 文件，执行后*回读核对*（评论可见、fork 分支在预期的 sha、存在以我们分支为 head 的 PR），确认后才记*回执*。崩溃、超时或结果未知时，下次运行先回读，所以认领评论和 PR 不会重复发出；回读与写入不一致时 Job 停下交给你。评论和 PR 描述末尾带一个不可见的 `<!-- gh-assistant ... -->` 标记，用于找回。
 - **窄白名单。** 每次 `gh`/`git` 调用在启动进程前都由 `internal/ghx` 检查。读操作放行；写操作只允许 `gh issue comment`、`gh pr comment`、`gh pr create`（正文只能经 `--body-file`）和 `git push <fork> <sha>:refs/heads/<分支>`。强推需要 `profile.forcePush`，且只能对 Job 自己的分支用 `--force-with-lease`；推默认分支、推其他 remote、删除分支、`gh repo fork`/`delete`、`gh pr merge` 等其他写操作一律拒绝。本地 git 操作限于 clone、worktree、commit、merge 和添加 fork remote，不写任何 git 配置。fork remote 的每个推送地址都必须是配置的 fork，checkout 的 `origin` 必须是上游。
 - **只推送评审过的提交。** 只有 HEAD 正是最近一次评审通过的提交（在其上干净地合并默认分支也算）时才允许推送。即使 profile 允许强推，也只能覆盖本 Job 自己推送过的历史，不会覆盖别人加到 fork 分支上的提交。写操作还要求已知 GitHub 登录名，回读只认该账号发的评论；配置了 `identity.github` 时，`gh` 必须以该账号登录。只提交 agent 改动过的文件（验证产物保持未跟踪）；恢复阶段时如果已跟踪文件有未提交改动，或出现了不是流水线创建的未跟踪文件，Job 会停下；`watch` 只处理 `repos` 中列出的仓库。
 - **闸门。** claim 和 submit 默认先询问。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
