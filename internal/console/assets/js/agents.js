@@ -95,5 +95,7 @@ export async function renderAgents(root, ctx) {
       rep.configError ? null : pools(rep, () => reload(false), draw)));
   };
   draw();
-  return null;
+  // Not polled (it is a form); the Refresh button reloads it without
+  // detecting the CLIs again.
+  return () => reload(false);
 }

@@ -167,7 +167,7 @@ func IsLoopback(host string) bool {
 func (s *Server) hostAllowed(hostport string) bool {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
-		host, port = hostport, ""
+		host, port = hostport, "80" // browsers omit the default port
 	}
 	if s.port != "" && port != s.port {
 		return false

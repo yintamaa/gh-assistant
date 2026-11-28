@@ -919,6 +919,11 @@ func (s *Server) bindSave(w http.ResponseWriter, r *http.Request) error {
 	if d == nil {
 		return statusErr(http.StatusConflict, "the draft expired; draft it again")
 	}
+	if s.opt.Remote && len(d.Profile.Verify) > 0 {
+		// The draft's verify commands come from the repository's docs and
+		// would run as shell commands; a remote session cannot add them.
+		return statusErr(http.StatusForbidden, "this draft has verify commands; save it with `gh assistant bind %s --write` on this machine while the console accepts remote connections", d.Profile.Upstream)
+	}
 	if err := s.update(w, req.Version, func(c *config.Config) error { return config.AddProfileTo(c, d.Profile) }); err != nil {
 		return err
 	}

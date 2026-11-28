@@ -144,8 +144,10 @@ embedded files (no Node toolchain, no CDN), works offline, and follows the syste
 Security:
 
 - It listens on `127.0.0.1` only. A non-loopback address needs both an explicit `--addr` and `--allow-remote`; anyone
-  who can reach it and has the token can then act as you. In that mode verify commands, which run as shell commands,
-  are read-only in the console, and only this machine's own addresses are accepted as `Host`.
+  who can reach it and has the token can then act as you, and plain HTTP sends the token and the session cookie
+  unencrypted. Prefer an SSH tunnel to the loopback listener (`ssh -L 7777:127.0.0.1:7777 host`). In remote mode
+  verify commands, which run as shell commands, cannot be set from the console (neither by editing a profile nor by
+  saving a bind draft that has them), and only this machine's own addresses are accepted as `Host`.
 - Each start prints a new random token in the URL. Opening it exchanges the token for an `HttpOnly`,
   `SameSite=Strict` session cookie and removes it from the address bar; every API call needs that session. Browsers
   scope cookies to the host, not the port, so other local servers you open on `127.0.0.1` receive the cookie too;
@@ -153,7 +155,8 @@ Security:
 - Requests whose `Host` header is not the server's own address are refused (DNS rebinding). Changes must be
   same-origin `POST`s with a JSON body and the session's CSRF header.
 - No endpoint runs a command you pass it. Actions are the pipeline's own: approve, reject, resume, abandon; config
-  edits go through the config parser. Approving still records the intent, writes, reads back and stores a receipt,
+  edits go through the config parser. A `watch` that is already running keeps the config it started with; restart
+  it after changing gates. Approving still records the intent, writes, reads back and stores a receipt,
   and releases only the gate whose text you saw: if the gate was prepared again, or is no longer `confirm`, nothing
   runs. An edited PR description must keep its `Fixes #N`.
 - Issue titles, comments, PR text and logs are only ever rendered as text, never as HTML, under a strict

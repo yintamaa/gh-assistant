@@ -7,7 +7,7 @@ import { ago, clock, stamp, bytes, statusChip, needsLabel, track, prMeta, timeEl
 const STAGE_NAMES = { triage: 'Triage', claim: 'Claim', worktree: 'Worktree', implement: 'Implement', review: 'Review', submit: 'Submit', babysit: 'Babysit', done: 'Done', other: 'Other' };
 const LOG_GROUPS = { triage: 'Triage', implement: 'Implement and verify', review: 'Review', submit: 'Reply agent (PR text, review replies)', other: 'Other' };
 
-const open = { log: null, text: null, truncated: false, error: null, job: null };
+const open = { log: null, text: null, truncated: false, error: null, job: null, seq: 0 };
 
 function short(sha) {
   return sha ? sha.slice(0, 12) : '';
@@ -61,17 +61,24 @@ async function loadLog(d, name, redraw) {
     open.log = null;
     return redraw();
   }
+  const seq = ++open.seq;
   open.log = name;
   open.text = null;
   open.error = null;
   redraw();
+  let text = null;
+  let truncated = false;
+  let error = null;
   try {
     const r = await api.get(`/jobs/${encodeURIComponent(d.id)}/log?name=${encodeURIComponent(name)}`);
-    open.text = r.text;
-    open.truncated = r.truncated;
+    text = r.text;
+    truncated = r.truncated;
   } catch (err) {
-    open.error = err.message;
+    error = err.message;
   }
+  // A later click (another file or job) wins.
+  if (seq !== open.seq || open.job !== d.id || open.log !== name) return;
+  Object.assign(open, { text, truncated, error });
   redraw();
 }
 
@@ -133,6 +140,15 @@ function headerPanel(d) {
   const reasonCls = d.status === 'blocked' ? 'reason block' : d.status === 'waiting' ? 'reason wait' : 'reason';
   const actions = [];
   if (d.needsYou) actions.push(h('a', { class: 'btn primary', href: `#/inbox/${encodeURIComponent(d.id)}` }, needs));
+  else if (d.status === 'waiting' && !(d.console && d.console.running)) {
+    // Waiting for a reason other than a gate (a claim limit, a stage turned
+    // off): run it again once the reason is gone.
+    actions.push(h('button', { class: 'btn', type: 'button', on: { click: async (e) => {
+      e.target.disabled = true;
+      try { await api.post(`/jobs/${encodeURIComponent(d.id)}/resume`); } catch (err) { e.target.textContent = err.message; return; }
+      e.target.textContent = 'Resuming…';
+    } } }, 'Resume'));
+  }
   if (d.issueURL) actions.push(h('a', { class: 'btn', href: d.issueURL }, 'Issue'));
   if (d.prURL) actions.push(h('a', { class: 'btn', href: d.prURL }, `PR #${d.pr}`));
   return h('section', { class: 'panel job-header' },
@@ -150,7 +166,7 @@ function headerPanel(d) {
 
 export async function renderJob(root, ctx) {
   const id = ctx.arg;
-  if (open.job !== id) Object.assign(open, { log: null, text: null, error: null, job: id });
+  if (open.job !== id) Object.assign(open, { log: null, text: null, error: null, job: id, seq: open.seq + 1 });
   let d = await api.get(`/jobs/${encodeURIComponent(id)}`);
   const draw = () => {
     ctx.setContext(`${d.upstream}#${d.issue}`, d.title || '');

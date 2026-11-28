@@ -790,8 +790,22 @@ func TestRemoteConsoleChecksHostAndKeepsVerifyReadOnly(t *testing.T) {
 		t.Fatalf("remote verify edit: %d", code)
 	}
 	// Other safe fields can still be edited.
-	if code := h.post("/api/profiles/widgets", map[string]any{"version": repos.Version, "scanKeywords": []string{"grid"}}, nil); code != 200 {
+	var out map[string]string
+	if code := h.post("/api/profiles/widgets", map[string]any{"version": repos.Version, "scanKeywords": []string{"grid"}}, &out); code != 200 {
 		t.Fatalf("keywords: %d", code)
+	}
+	// A bind draft with verify commands cannot be saved remotely either.
+	h.srv.opt.Bind = func(ctx context.Context, cfg *config.Loaded, upstream, id string) (*bind.Draft, error) {
+		p := profiles.Defaults(profiles.IDFor(upstream), upstream)
+		p.Verify = []string{"make test"}
+		return &bind.Draft{Profile: p}, nil
+	}
+	var d struct{ DraftID string }
+	if code := h.post("/api/bind", map[string]string{"upstream": "example-org/sprockets"}, &d); code != 200 {
+		t.Fatalf("draft: %d", code)
+	}
+	if code := h.post("/api/bind/save", map[string]string{"draftID": d.DraftID, "version": out["version"]}, nil); code != http.StatusForbidden {
+		t.Fatalf("remote bind with verify: %d", code)
 	}
 }
 

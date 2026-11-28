@@ -218,7 +218,9 @@ config parser and writes it atomically.
   name the server (DNS rebinding). `POST`s must be same-origin (`Origin`, or `Sec-Fetch-Site`), JSON, and carry the
   session's CSRF header; other methods are refused. The cookie name carries the port, so two consoles do not
   replace each other's session (cookies are scoped to the host, not the port). With `--allow-remote`, only this
-  machine's addresses are accepted as `Host`, and verify commands are read-only in the console.
+  machine's addresses are accepted as `Host`, and verify commands cannot be set from the console (profile edits or
+  bind drafts that carry them); plain HTTP is not encrypted, so an SSH tunnel to a loopback listener is the
+  recommended way to reach a console on another machine. A running `watch` keeps the config it started with.
 - **Text stays text.** The API returns JSON with HTML escaping; the page builds every element with `textContent`
   and never parses data as markup; links are only followed to `https://github.com/`; a strict
   Content-Security-Policy allows no inline script or style. Log tails are bounded (64 KiB) and stripped of terminal

@@ -100,6 +100,14 @@ func TestRejectStopsWithoutWriting(t *testing.T) {
 	if err := e.eng.Reject(job, g.Token(), "again"); !errors.Is(err, ErrNoGate) {
 		t.Fatalf("second reject: %v", err)
 	}
+	// An approval of the rejected gate (from a page shown earlier) changes
+	// nothing: the job stays stopped.
+	if err := e.eng.Approve(context.Background(), job, Approval{Stage: "claim", Token: g.Token()}); !errors.Is(err, ErrGateChanged) {
+		t.Fatalf("stale approval: %v", err)
+	}
+	if j := e.reload(job); j.Status != state.StatusBlocked || j.Gate != nil || len(e.readWorld().Comments) != 0 {
+		t.Fatalf("stale approval changed the job: %s gate=%+v", j.Status, j.Gate)
+	}
 	// Resume prepares the gate again and waits; nothing is approved.
 	if err := e.eng.Resume(context.Background(), job); err != nil {
 		t.Fatal(err)

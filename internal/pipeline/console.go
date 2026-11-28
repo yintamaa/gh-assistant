@@ -101,7 +101,7 @@ func applyEdit(g *state.Gate, a Approval, issue int) error {
 // ErrGateChanged is returned.
 func (e *Engine) Approve(ctx context.Context, job *state.Job, a Approval) error {
 	eng := *e
-	eng.approving = a.Stage
+	eng.approving, eng.approvingToken = a.Stage, a.Token
 	asked := false
 	var refused error
 	eng.Confirm = func(j *state.Job, stage, _ string) bool {

@@ -57,10 +57,12 @@ type Engine struct {
 	AgentTimeout  time.Duration
 	VerifyTimeout time.Duration
 
-	// approving is the stage Approve was asked to approve: the run does
-	// nothing unless that stage is the first one it reaches and it is still
-	// behind a confirm gate.
-	approving string
+	// approving and approvingToken name the gate Approve was asked to
+	// approve: the run does nothing unless the job, freshly loaded under its
+	// lock, is still waiting at exactly that gate, and that stage is still
+	// behind a confirm gate when the run reaches it.
+	approving      string
+	approvingToken string
 }
 
 // blockError stops the job for a human.
@@ -183,6 +185,13 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		return err
 	}
 	defer unlock()
+	if e.approving != "" {
+		// Checked before anything changes: a gate rejected, approved or
+		// prepared again by someone else since it was shown is left alone.
+		if g := PendingGate(job); g == nil || g.Stage != e.approving || g.Token() != e.approvingToken {
+			return ErrGateChanged
+		}
+	}
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err

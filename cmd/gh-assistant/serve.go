@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,7 +54,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		} else {
 			allowed = []string{host}
 		}
-		fmt.Fprintln(a.stderr, "warning: listening on a non-loopback address; anyone who can reach it and has the token can act as you")
+		fmt.Fprintln(a.stderr, "warning: listening on a non-loopback address over plain HTTP: the token and the session cookie cross the network unencrypted, and anyone who has them can act as you. An SSH tunnel to a loopback listener is safer (ssh -L 7777:127.0.0.1:7777 host).")
 	}
 	if cfg, err := config.Load(a.configFile()); err != nil {
 		fmt.Fprintln(a.stderr, "warning:", err)
@@ -94,7 +95,16 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	srv.Listening(ln.Addr())
-	url := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), srv.Token())
+	shown := ln.Addr().String()
+	if lh, lp, err := net.SplitHostPort(shown); err == nil {
+		if ip := net.ParseIP(lh); ip != nil && ip.IsUnspecified() {
+			// Listening on every interface: this machine reaches it on
+			// loopback; other machines use one of its addresses.
+			shown = net.JoinHostPort("127.0.0.1", lp)
+			fmt.Fprintf(a.stdout, "reachable from other machines at port %s on: %s\n", lp, strings.Join(allowed, ", "))
+		}
+	}
+	url := fmt.Sprintf("http://%s/?token=%s", shown, srv.Token())
 	fmt.Fprintf(a.stdout, "gh-assistant console: %s\n(the token in the URL is your session; Ctrl-C to stop)\n", url)
 	hs := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
