@@ -197,8 +197,9 @@ data directory (job writes are atomic, so a read sees the old or the new file); 
 `Engine.Approve` approves one gate by its token and runs the job on as `run` would, `Engine.Reject` stops the job for
 a person without writing, `Engine.Resume` runs a job without approving anything, `Engine.Abandon` is the CLI's
 abandon. Each takes the job's lock, so the console, `run` and `watch` never act on one job at once; a busy job is
-reported, not waited for. Config edits go through `config.Update`, which applies them only if the file is still at
-the version the page loaded, validates the result with the config parser and writes it atomically.
+reported, not waited for. Config edits go through `config.Update`, which takes a cross-process lock on the config
+file, applies the edit only if the file is still at the version the page loaded, validates the result with the
+config parser and writes it atomically.
 
 - **Pages.** Board (jobs by repository and stage), Needs you (pending gates with their text: approve, edit then
   approve, reject; stopped jobs: resume, abandon), job detail (timeline, pinned Executions, findings, write ledger,
@@ -208,12 +209,16 @@ the version the page loaded, validates the result with the config parser and wri
   visible.
 - **Approval binds to the text.** The page sends the gate's token (a digest of its stage, kind, text and preparation
   time). Under the job's lock the engine approves only a gate with that token; if it was prepared again meanwhile,
-  nothing is approved. Edited text replaces the gate's text before the stage runs; it must be non-empty, bounded and
-  may not contain a `gh-assistant` marker, so it cannot confuse read-back.
+  nothing is approved, and the run stops before doing anything if the approved stage is not the first one it reaches
+  or its gate is no longer `confirm`. Approving a drafted babysit reply posts the reply and ends the pass. Edited
+  text replaces the gate's text before the stage runs; it must be non-empty, bounded, keep a PR's closing reference
+  and may not contain a `gh-assistant` marker, so it cannot confuse read-back.
 - **Access.** Loopback only unless `--addr` and `--allow-remote` are both given. A random token per start is
   exchanged for an `HttpOnly`, `SameSite=Strict` session cookie, which every API call needs. The `Host` header must
   name the server (DNS rebinding). `POST`s must be same-origin (`Origin`, or `Sec-Fetch-Site`), JSON, and carry the
-  session's CSRF header; other methods are refused.
+  session's CSRF header; other methods are refused. The cookie name carries the port, so two consoles do not
+  replace each other's session (cookies are scoped to the host, not the port). With `--allow-remote`, only this
+  machine's addresses are accepted as `Host`, and verify commands are read-only in the console.
 - **Text stays text.** The API returns JSON with HTML escaping; the page builds every element with `textContent`
   and never parses data as markup; links are only followed to `https://github.com/`; a strict
   Content-Security-Policy allows no inline script or style. Log tails are bounded (64 KiB) and stripped of terminal

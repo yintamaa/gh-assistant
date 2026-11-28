@@ -104,8 +104,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, sess session) {
 		err = s.agentsReport(w, r)
 	case post && p == "/agents/pools":
 		err = s.savePools(w, r)
-	case strings.HasPrefix(p, "/repos/") && post:
-		err = s.saveProfile(w, r, strings.TrimPrefix(p, "/repos/"))
+	case strings.HasPrefix(p, "/profiles/") && post:
+		err = s.saveProfile(w, r, strings.TrimPrefix(p, "/profiles/"))
 	case strings.HasPrefix(p, "/jobs/"):
 		rest := strings.TrimPrefix(p, "/jobs/")
 		id, action, _ := strings.Cut(rest, "/")
@@ -747,8 +747,9 @@ func (s *Server) repos(w http.ResponseWriter) error {
 		Gates               []gateSetting `json:"gates"`
 		ActiveClaimsPerRepo int           `json:"activeClaimsPerRepo"`
 		ReviewRounds        int           `json:"reviewRounds"`
+		VerifyEditable      bool          `json:"verifyEditable"`
 		Profiles            []profileView `json:"profiles"`
-	}{Version: version, Config: s.short(s.opt.ConfigPath), Gates: []gateSetting{}, Profiles: []profileView{}}
+	}{Version: version, Config: s.short(s.opt.ConfigPath), Gates: []gateSetting{}, Profiles: []profileView{}, VerifyEditable: !s.opt.Remote}
 	cfg, err := s.loadConfig()
 	if err != nil {
 		out.Error = s.short(err.Error())
@@ -848,6 +849,11 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	if err := decodeBody(r, &req); err != nil {
 		return err
+	}
+	if req.Verify != nil && s.opt.Remote {
+		// Verify commands run as shell commands; a console reachable from
+		// other machines must not be a way to set them.
+		return statusErr(http.StatusForbidden, "verify commands can only be edited in the config file while the console accepts remote connections")
 	}
 	for _, list := range []*[]string{req.ScanPaths, req.ScanKeywords, req.Verify} {
 		if list != nil && len(*list) > 50 {

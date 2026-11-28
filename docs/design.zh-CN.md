@@ -99,11 +99,11 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 
 ## 9. Web 控制台
 
-`gh assistant serve` 是同一份文件之上的第二个前端，不是第二套引擎。读取直接来自数据目录（Job 文件原子写入，读到的要么是旧文件要么是新文件）；每个动作都调用流水线：`Engine.Approve` 按 token 批准一个闸门，并像 `run` 一样继续跑；`Engine.Reject` 停下 Job 交给人，不写任何东西；`Engine.Resume` 继续运行但不批准任何闸门；`Engine.Abandon` 就是 CLI 的 abandon。它们都先取得该 Job 的锁，所以控制台、`run` 和 `watch` 不会同时处理同一个 Job；Job 正忙时直接报告，不等待。配置修改经 `config.Update`：只有文件仍是页面加载时的版本才应用，用配置解析器校验结果后原子写入。
+`gh assistant serve` 是同一份文件之上的第二个前端，不是第二套引擎。读取直接来自数据目录（Job 文件原子写入，读到的要么是旧文件要么是新文件）；每个动作都调用流水线：`Engine.Approve` 按 token 批准一个闸门，并像 `run` 一样继续跑；`Engine.Reject` 停下 Job 交给人，不写任何东西；`Engine.Resume` 继续运行但不批准任何闸门；`Engine.Abandon` 就是 CLI 的 abandon。它们都先取得该 Job 的锁，所以控制台、`run` 和 `watch` 不会同时处理同一个 Job；Job 正忙时直接报告，不等待。配置修改经 `config.Update`：先取得配置文件的跨进程锁，只有文件仍是页面加载时的版本才应用，用配置解析器校验结果后原子写入。
 
 - **页面。** 看板（按仓库和阶段排列的 Job）、待处理（带原文的待批准闸门：批准、修改后批准、拒绝；停下的 Job：继续、放弃）、Job 详情（时间线、固定的 Execution、评审问题、写入账本、日志末尾）、仓库（闸门、`activeClaimsPerRepo`，以及 profile 的扫描提示、验证命令和认领模板；只读的 bind 草稿，确认后才保存）、Agent（CLI、模型目录、经解析器和模型目录校验的角色池）、Watch（心跳、最近一次扫描、候选与跳过原因）。页面可见时每 4 秒轮询一次 JSON API。
-- **批准绑定原文。** 页面提交闸门的 token（阶段、类型、文本和准备时间的摘要）。引擎在 Job 锁内只批准 token 一致的闸门；若期间闸门被重新准备过，则什么也不批准。修改后的文本在阶段运行前替换闸门原文；它不能为空、有长度上限，且不能包含 `gh-assistant` 标记，以免干扰回读。
-- **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，所有 API 调用都需要它。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话的 CSRF 头；其他方法一律拒绝。
+- **批准绑定原文。** 页面提交闸门的 token（阶段、类型、文本和准备时间的摘要）。引擎在 Job 锁内只批准 token 一致的闸门；若期间闸门被重新准备过，则什么也不批准；如果运行到的第一个阶段不是被批准的那个，或它的闸门已不是 `confirm`，运行在做任何事之前就停下。批准 babysit 回复草稿只发出这条回复并结束本轮。修改后的文本在阶段运行前替换闸门原文；它不能为空、有长度上限，PR 描述必须保留关闭 issue 的引用，且不能包含 `gh-assistant` 标记，以免干扰回读。
+- **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，所有 API 调用都需要它。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话的 CSRF 头；其他方法一律拒绝。cookie 名带端口，两个控制台不会互相覆盖会话（cookie 按主机而不是端口划分）。使用 `--allow-remote` 时，`Host` 只接受本机自己的地址，验证命令在控制台中只读。
 - **文本只是文本。** API 返回做了 HTML 转义的 JSON；页面用 `textContent` 构建每个元素，从不把数据当标记解析；链接只指向 `https://github.com/`；严格的 Content-Security-Policy 不允许内联脚本和样式。日志末尾有上限（64 KiB）并去掉终端转义序列。本地路径以 `~` 相对显示。
 - **打包。** 只用标准库：`net/http`、`embed`、原生 JavaScript 模块和一个样式表。构建时不需要 Node 工具链，运行时不依赖 CDN。
 

@@ -3,7 +3,9 @@ import { h, clear } from './dom.js';
 import * as api from './api.js';
 import { ago } from './fmt.js';
 
-const ui = { flash: null, warnings: null, drafts: null };
+// drafts holds only the roles the user changed, with the config version
+// they started from; a save sends exactly those roles with that version.
+const ui = { flash: null, warnings: null, drafts: null, base: null };
 
 function panel(title, meta, ...body) {
   return h('section', { class: 'panel' }, h('header', null, h('h2', null, title), meta ? h('span', { class: 'meta' }, meta) : null), ...body);
@@ -21,10 +23,14 @@ function providers(rep) {
           : h('span', { class: 'faint' }, p.command ? 'no models' : 'CLI not installed')))))));
 }
 
-function pools(rep, reload) {
-  if (!ui.drafts) ui.drafts = { ...rep.pools };
+function pools(rep, reload, draw) {
+  if (!ui.drafts) {
+    ui.drafts = {};
+    ui.base = rep.version;
+  }
   const rows = rep.roles.map((r) => {
-    const input = h('input', { type: 'text', value: ui.drafts[r.role] || '', class: 'mono', 'aria-label': `${r.role} pool`, placeholder: 'provider:model@effort, …',
+    const value = r.role in ui.drafts ? ui.drafts[r.role] : rep.pools[r.role] || '';
+    const input = h('input', { type: 'text', value, class: 'mono', 'aria-label': `${r.role} pool`, placeholder: 'provider:model@effort, …',
       on: { input: (e) => { ui.drafts[r.role] = e.target.value; ui.warnings = null; } } });
     return h('div', { class: 'pool-row' },
       h('div', { class: 'role' }, r.role),
@@ -39,12 +45,17 @@ function pools(rep, reload) {
   const submit = async (accept) => {
     ui.flash = null;
     try {
-      const res = await api.post('/agents/pools', { version: rep.version, pools: ui.drafts, acceptWarnings: Boolean(accept) });
+      if (!Object.keys(ui.drafts).length) {
+        ui.flash = { text: 'Nothing changed.' };
+        return draw();
+      }
+      const res = await api.post('/agents/pools', { version: ui.base, pools: ui.drafts, acceptWarnings: Boolean(accept) });
       ui.flash = { text: res.warnings && res.warnings.length ? 'Saved with warnings.' : 'Saved to the config file.' };
       ui.warnings = null;
       ui.drafts = null;
     } catch (err) {
       if (err.status === 409 && err.body.warnings) ui.warnings = err.body.warnings;
+      else if (err.status === 409) ui.flash = { kind: 'error', text: 'The config file changed since you started editing. Reset to load the current pools, then make your change again.' };
       else ui.flash = { kind: 'error', text: err.message };
     }
     await reload();
@@ -81,7 +92,7 @@ export async function renderAgents(root, ctx) {
         h('header', null, h('h2', null, 'Agent CLIs'), h('span', { class: 'meta' }, 'models are read live from each CLI; nothing is guessed'),
           h('div', { class: 'tools' }, h('button', { class: 'btn small', type: 'button', on: { click: async (e) => { e.target.disabled = true; e.target.textContent = 'Detecting…'; await reload(true); } } }, 'Detect again'))),
         providers(rep)),
-      rep.configError ? null : pools(rep, () => reload(false))));
+      rep.configError ? null : pools(rep, () => reload(false), draw)));
   };
   draw();
   return null;

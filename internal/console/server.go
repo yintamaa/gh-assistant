@@ -64,9 +64,13 @@ type Options struct {
 	// Catalogs returns a fresh catalog reader (detection and live model
 	// lists); the server caches the one it uses until a refresh.
 	Catalogs func() *agents.Catalogs
-	// AllowedHosts are extra Host header values to accept besides the
-	// loopback names (for --allow-remote). "*" accepts any Host.
+	// AllowedHosts are extra host names or addresses (without port) to
+	// accept in the Host header besides the loopback names, for
+	// --allow-remote. The port must still be the server's.
 	AllowedHosts []string
+	// Remote marks a console reachable from other machines: profile verify
+	// commands (run as shell commands) are then read-only.
+	Remote bool
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// UserHome is replaced by "~" in paths shown on the page; empty skips.
@@ -165,15 +169,18 @@ func (s *Server) hostAllowed(hostport string) bool {
 	if err != nil {
 		host, port = hostport, ""
 	}
+	if s.port != "" && port != s.port {
+		return false
+	}
+	if IsLoopback(host) {
+		return true
+	}
 	for _, h := range s.opt.AllowedHosts {
-		if h == "*" || strings.EqualFold(h, hostport) || strings.EqualFold(h, host) {
+		if strings.EqualFold(strings.Trim(h, "[]"), strings.Trim(host, "[]")) {
 			return true
 		}
 	}
-	if !IsLoopback(host) {
-		return false
-	}
-	return s.port == "" || port == s.port
+	return false
 }
 
 func securityHeaders(w http.ResponseWriter) {
@@ -226,7 +233,7 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not create a session", http.StatusInternalServerError)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
@@ -267,8 +274,18 @@ func (s *Server) newSession() (string, error) {
 	return id, nil
 }
 
+// cookieName includes the port: cookies are scoped to the host, not the
+// port, so two consoles on one machine would otherwise replace each other's
+// session.
+func (s *Server) cookieName() string {
+	if s.port == "" {
+		return sessionCookie
+	}
+	return sessionCookie + "_" + s.port
+}
+
 func (s *Server) session(r *http.Request) (session, bool) {
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(s.cookieName())
 	if err != nil || c.Value == "" {
 		return session{}, false
 	}

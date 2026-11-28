@@ -47,7 +47,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			return usageError{fmt.Sprintf("--addr %s is not a loopback address; the console acts with your GitHub account, so it only listens on 127.0.0.1 unless you pass --allow-remote as well", *addr)}
 		}
 		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
-			allowed = []string{"*"}
+			// Listening on every interface: accept this machine's own
+			// addresses as Host, not any name.
+			allowed = interfaceAddrs()
 		} else {
 			allowed = []string{host}
 		}
@@ -65,14 +67,18 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	// arrive on concurrent requests.
 	var mu sync.Mutex
 	srv, err := console.New(console.Options{
-		Home: a.home, ConfigPath: a.configFile(), Version: version, UserHome: userHome, AllowedHosts: allowed,
+		Home: a.home, ConfigPath: a.configFile(), Version: version, UserHome: userHome, AllowedHosts: allowed, Remote: allowed != nil,
 		Engine: func(ctx context.Context, cfg *config.Loaded) (*pipeline.Engine, error) {
 			mu.Lock()
 			defer mu.Unlock()
+			// The config may have changed since the last action: resolve
+			// the identity again from it.
+			a.identityDone = false
 			return a.engine(ctx, cfg, false, "")
 		},
 		Bind: func(ctx context.Context, cfg *config.Loaded, upstream, id string) (*bind.Draft, error) {
 			mu.Lock()
+			a.identityDone = false
 			ident := a.identity(ctx, cfg, true)
 			mu.Unlock()
 			return bind.Bind(ctx, a.client, upstream, bind.Options{ID: id, Login: ident.Login, Workdir: cfg.Workdir()})
@@ -109,6 +115,21 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return hs.Shutdown(sctx)
+}
+
+// interfaceAddrs lists this machine's IP addresses.
+func interfaceAddrs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return []string{}
+	}
+	out := []string{}
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			out = append(out, ipn.IP.String())
+		}
+	}
+	return out
 }
 
 // openBrowser opens url with the platform's opener; nothing else is run.

@@ -23,7 +23,8 @@ const jobRoute = { id: 'job', title: 'Job', render: renderJob, live: true };
 const ui = {};
 let overview = null;
 let session = null;
-let current = null; // { route, arg, refresh }
+let current = null; // { route, arg, refresh, id }
+let navSeq = 0;
 let lastOK = 0;
 let timer = null;
 
@@ -106,20 +107,30 @@ function schedule() {
   timer = setInterval(() => { if (!document.hidden) tick(false); }, POLL_MS);
 }
 
+// Each navigation renders into its own node, attached only while it is the
+// current one, so a slow response from a page the user already left cannot
+// draw over the page they are on.
 async function navigate() {
   const { route, arg } = parseHash();
+  const id = ++navSeq;
+  const live = () => id === navSeq;
+  const root = h('div', { class: 'page' }, h('div', { class: 'empty' }, 'Loading…'));
+  clear(ui.view, root);
   setContext(route.title, '');
-  clear(ui.view, h('div', { class: 'empty' }, 'Loading…'));
-  current = { route, arg, refresh: null };
-  const ctx = { arg, overview, session, setContext, navigate: (hash) => { location.hash = hash; } };
+  current = { route, arg, refresh: null, id };
+  const ctx = {
+    arg, overview, session,
+    setContext: (title, context) => { if (live()) setContext(title, context); },
+    navigate: (hash) => { location.hash = hash; },
+  };
   try {
-    const refresh = await route.render(ui.view, ctx);
-    if (current && current.route === route && current.arg === arg) current.refresh = refresh || null;
+    const refresh = await route.render(root, ctx);
+    if (live()) current.refresh = refresh ? async (ov) => { if (live()) await refresh(ov); } : null;
   } catch (err) {
     if (err.status === 401) return showLogin();
-    clear(ui.view, h('div', { class: 'notice error' }, err.message));
+    if (live()) clear(root, h('div', { class: 'notice error' }, err.message));
   }
-  paintChrome();
+  if (live()) paintChrome();
 }
 
 function showLogin() {
@@ -128,7 +139,7 @@ function showLogin() {
   app.className = '';
   clear(app, h('div', { class: 'empty login' },
     h('strong', null, 'Open the console from the URL that gh assistant serve printed'),
-    'The address carries a one-time token that starts your session. Run gh assistant serve again for a new one.'));
+    'The address carries the token for this run of the console; opening it starts your session. Restarting gh assistant serve prints a new one.'));
 }
 
 async function start() {

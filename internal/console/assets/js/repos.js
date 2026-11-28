@@ -37,7 +37,7 @@ function settings(data, reload) {
     const sel = h('select', { 'aria-label': `${g.stage} gate` }, ['auto', 'confirm', 'off'].map((v) =>
       h('option', { value: v, selected: g.value === v, disabled: v === 'off' && !g.canOff }, v)));
     selects[g.stage] = sel;
-    return h('label', { class: 'field' }, h('span', null, g.stage, h('span', { class: 'faint' }, ` · default ${g.default}`)), sel);
+    return h('label', { class: 'field', title: `default: ${g.default}` }, h('span', null, g.stage), sel);
   }));
   const claims = h('input', { type: 'number', min: '0', max: '100', value: String(data.activeClaimsPerRepo), 'aria-label': 'Active claims per repository' });
   const submit = () => save('settings', () => api.post('/repos/settings', {
@@ -47,7 +47,8 @@ function settings(data, reload) {
   }), reload);
   return panel('Gates and limits', 'apply to every bound repository',
     h('div', { class: 'body stack' },
-      h('div', { class: 'hint' }, 'confirm asks before the stage runs and shows the exact text it will write; auto runs it; off skips claim and pauses other stages.'),
+      h('div', { class: 'hint' }, 'confirm asks before the stage runs and shows the exact text it will write; auto runs it; off skips claim and pauses other stages. ',
+        `Defaults: ${data.gates.filter((g) => g.default === 'confirm').map((g) => g.stage).join(' and ')} confirm, the rest auto.`),
       grid,
       h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', null, 'Active claims per repository (0 means no limit)'), claims)),
       flash('settings'),
@@ -73,10 +74,10 @@ function profileList(data) {
 function profileDetail(data, p, reload) {
   const paths = h('textarea', { rows: '3', class: 'short', value: (p.scan.paths || []).join('\n'), 'aria-label': 'Scan paths' });
   const keywords = h('textarea', { rows: '3', class: 'short', value: (p.scan.keywords || []).join('\n'), 'aria-label': 'Scan keywords' });
-  const verify = h('textarea', { rows: '3', class: 'short', value: (p.verify || []).join('\n'), 'aria-label': 'Verify commands' });
+  const verify = h('textarea', { rows: '3', class: 'short', value: (p.verify || []).join('\n'), 'aria-label': 'Verify commands', readOnly: !data.verifyEditable });
   const tmpl = h('textarea', { rows: '3', class: 'short', value: p.claim.template || '', 'aria-label': 'Claim template' });
-  const submit = () => save('profile', () => api.post(`/repos/${encodeURIComponent(p.id)}`, {
-    version: data.version, scanPaths: lines(paths.value), scanKeywords: lines(keywords.value), verify: lines(verify.value), claimTemplate: tmpl.value,
+  const submit = () => save('profile', () => api.post(`/profiles/${encodeURIComponent(p.id)}`, {
+    version: data.version, scanPaths: lines(paths.value), scanKeywords: lines(keywords.value), verify: data.verifyEditable ? lines(verify.value) : undefined, claimTemplate: tmpl.value,
   }), reload);
   return panel(p.id, p.upstream,
     h('div', { class: 'body stack' },
@@ -94,7 +95,7 @@ function profileDetail(data, p, reload) {
       h('div', { class: 'form-grid' },
         h('label', { class: 'field' }, h('span', null, 'Scan paths, one per line'), paths),
         h('label', { class: 'field' }, h('span', null, 'Scan keywords, one per line'), keywords),
-        h('label', { class: 'field wide' }, h('span', null, 'Verify commands, one per line'), verify),
+        h('label', { class: 'field wide' }, h('span', null, data.verifyEditable ? 'Verify commands, one per line' : 'Verify commands (edit them in the config file while the console accepts remote connections)'), verify),
         h('label', { class: 'field wide' }, h('span', null, 'Claim template (Go template: .Summary .Plan .ETA .Machine .Branch .Issue .Agent)'), tmpl)),
       flash('profile'),
       h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', disabled: ui.busy, on: { click: submit } }, 'Save profile'),
