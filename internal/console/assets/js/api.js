@@ -36,7 +36,10 @@ export function takeKey() {
 }
 
 async function call(method, path, body) {
-  const opts = { method, headers: { Accept: 'application/json', 'X-GHA-Key': key }, credentials: 'same-origin' };
+  // Read the stored key each time: logging in again in another tab replaces
+  // the shared cookie and stores the matching key.
+  const current = load() || key;
+  const opts = { method, headers: { Accept: 'application/json', 'X-GHA-Key': current }, credentials: 'same-origin' };
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);

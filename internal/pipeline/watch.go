@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -53,14 +54,18 @@ const (
 // runs, its last passes and what the last scan found. Write failures are
 // ignored: the file is informational.
 type watchStatus struct {
-	mu    sync.Mutex
-	store state.Store
-	st    state.WatchStatus
+	mu       sync.Mutex
+	store    state.Store
+	st       state.WatchStatus
+	disabled bool
 }
 
 func (w *watchStatus) update(fn func(*state.WatchStatus)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.disabled {
+		return
+	}
 	if fn != nil {
 		fn(&w.st)
 	}
@@ -80,10 +85,21 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 	if babysitEvery <= 0 {
 		babysitEvery = time.Hour
 	}
+	// Only one watch per data directory writes watch.json; another one
+	// (a `watch --once` next to a running watch) leaves it alone.
 	status := &watchStatus{store: e.Store, st: state.WatchStatus{
 		PID: os.Getpid(), StartedAt: time.Now().UTC(), Repos: e.Cfg.Config.Repos,
 		ScanSeconds: int(scanEvery / time.Second), BabysitSeconds: int(babysitEvery / time.Second), AutoRun: w.AutoRun,
 	}}
+	if err := os.MkdirAll(e.Store.Dir, 0o700); err != nil {
+		return err
+	}
+	if unlock, err := state.LockPath(filepath.Join(e.Store.Dir, ".watch.lock")); err == nil {
+		defer unlock()
+	} else {
+		e.printf("watch: another watch is running for %s; this one does not update watch.json", e.Store.Dir)
+		status.disabled = true
+	}
 	opt.status = status
 	status.update(nil)
 	beat := make(chan struct{})
@@ -253,14 +269,18 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 			}
 			continue
 		}
+		// The list may be stale by now: a run re-checks under the job's lock
+		// that the job was not stopped for a person meanwhile.
+		sched := *e
+		sched.scheduled = true
 		var err error
 		switch {
 		case job.Stage == "babysit" || job.Stage == "done":
-			err = e.Run(ctx, job)
+			err = sched.Run(ctx, job)
 		case e.Cfg.Config.Watch.AutoRun:
 			// Resume jobs that stopped on a transient error, a claim limit or
 			// a gate; confirm gates and blocked jobs still need a person.
-			err = e.Run(ctx, job)
+			err = sched.Run(ctx, job)
 		case job.HoldsClaim():
 			err = e.Maintain(ctx, job)
 		}

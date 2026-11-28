@@ -505,8 +505,9 @@ func (s *Server) jobLog(w http.ResponseWriter, id, name string) error {
 		return err
 	}
 	if start > 0 {
-		// Start at a line boundary.
-		if i := strings.IndexByte(string(b), '\n'); i >= 0 {
+		// Start at a line boundary, unless that would leave nothing (one
+		// line longer than the window).
+		if i := strings.IndexByte(string(b), '\n'); i >= 0 && strings.TrimSpace(string(b[i+1:])) != "" {
 			b = b[i+1:]
 		}
 	}

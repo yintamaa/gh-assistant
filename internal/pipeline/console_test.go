@@ -27,6 +27,12 @@ func TestGateShowsTheExactClaimTextAndPostsTheEdit(t *testing.T) {
 	var asked string
 	e.eng.Confirm = func(job *state.Job, stage, summary string) bool { asked = summary; return false }
 	job := e.newJob()
+	// plan.Build records a claim text with placeholders when the job is
+	// queued; the gate must show the text rendered from the triage verdict.
+	job.ClaimText = "Claim: Bug in demo\nPlan: <written by the triage agent>"
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.eng.Run(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
@@ -257,9 +263,10 @@ func TestClaimWithUnknownOutcomeIsNotEditable(t *testing.T) {
 	}
 	job = e.reload(job)
 	waitingGate(t, job, "claim")
-	// An earlier attempt recorded the intent and crashed.
+	shown := job.Gate.Token()
+	// An earlier attempt recorded the intent and crashed; the gate it was
+	// approved at is still on disk.
 	job.AddIntent(state.Intent{ID: "claim", Kind: "issue-comment", Target: "example/demo#1", CreatedAt: time.Now()})
-	job.Gate = nil
 	if err := e.eng.Store.Save(job, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +274,32 @@ func TestClaimWithUnknownOutcomeIsNotEditable(t *testing.T) {
 		t.Fatal(err)
 	}
 	job = e.reload(job)
-	if g := waitingGate(t, job, "claim"); g.Editable() || !strings.Contains(g.Summary, "read back first") {
+	g := waitingGate(t, job, "claim")
+	if g.Editable() || !strings.Contains(g.Summary, "read back first") || g.Token() == shown {
 		t.Fatalf("gate %+v", g)
+	}
+	if err := CheckApproval(job, Approval{Stage: "claim", Token: g.Token(), Body: strp("Claim: new text")}); err == nil {
+		t.Fatal("edit of a locked gate accepted")
+	}
+}
+
+func TestWatchLeavesJobsStoppedMeanwhileAlone(t *testing.T) {
+	e := newEnv(t, `, "gates": {"claim": "confirm"}, "watch": {"autoRun": true}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	stale := *e.reload(job) // what watch listed
+	if err := e.eng.Reject(e.reload(job), stale.Gate.Token(), "not now"); err != nil {
+		t.Fatal(err)
+	}
+	sched := *e.eng
+	sched.scheduled = true
+	sched.Confirm = func(*state.Job, string, string) bool { return true } // watch --yes
+	if err := sched.Run(context.Background(), &stale); err != nil {
+		t.Fatal(err)
+	}
+	if j := e.reload(job); j.Status != state.StatusBlocked || len(e.readWorld().Comments) != 0 {
+		t.Fatalf("rejected job resumed: %s, %d comments", j.Status, len(e.readWorld().Comments))
 	}
 }

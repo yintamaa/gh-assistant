@@ -32,9 +32,12 @@ type Gate struct {
 	Context string `json:"context,omitempty"`
 	// Intent and Keys belong to a drafted babysit reply: the intent ID it is
 	// posted under and the review comments it answers.
-	Intent     string    `json:"intent,omitempty"`
-	Keys       []string  `json:"keys,omitempty"`
-	Edited     bool      `json:"edited,omitempty"`
+	Intent string   `json:"intent,omitempty"`
+	Keys   []string `json:"keys,omitempty"`
+	Edited bool     `json:"edited,omitempty"`
+	// Locked text belongs to a write whose outcome is unknown (it may
+	// already be on GitHub): it is read back first and cannot be edited.
+	Locked     bool      `json:"locked,omitempty"`
 	PreparedAt time.Time `json:"preparedAt"`
 	// Approved is set, in memory only, for the run in which the gate was
 	// approved.
@@ -43,7 +46,7 @@ type Gate struct {
 
 // Editable reports whether the gate's text may be changed before approval.
 func (g Gate) Editable() bool {
-	return g.Kind == GateIssueComment || g.Kind == GatePRCreate || g.Kind == GatePRComment
+	return !g.Locked && (g.Kind == GateIssueComment || g.Kind == GatePRCreate || g.Kind == GatePRComment)
 }
 
 // Token identifies this exact version of the gate. An approval names the
@@ -51,7 +54,11 @@ func (g Gate) Editable() bool {
 // approved by mistake.
 func (g Gate) Token() string {
 	h := sha256.New()
-	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Context, g.Intent, strings.Join(g.Keys, ","), g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
+	locked := ""
+	if g.Locked {
+		locked = "locked"
+	}
+	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Context, g.Intent, strings.Join(g.Keys, ","), locked, g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}

@@ -382,6 +382,13 @@ func TestReadEndpoints(t *testing.T) {
 		t.Fatalf("tail: truncated=%v len=%d", lg.Truncated, len(lg.Text))
 	}
 
+	// One line longer than the window still shows its end.
+	writeLog(t, h.home, "widgets-398", "20261129T090100-review-9.log", strings.Repeat("x", maxLogTail+100)+"END\n")
+	h.getJSON("/api/jobs/widgets-398/log?name=20261129T090100-review-9.log", &lg)
+	if !lg.Truncated || !strings.HasSuffix(lg.Text, "END\n") {
+		t.Fatalf("long line tail: truncated=%v len=%d", lg.Truncated, len(lg.Text))
+	}
+
 	var ws struct {
 		watchView
 		Repos []string

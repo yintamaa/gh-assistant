@@ -63,6 +63,10 @@ type Engine struct {
 	// behind a confirm gate when the run reaches it.
 	approving      string
 	approvingToken string
+	// scheduled marks a run started by watch from its own list of jobs: a
+	// job that was stopped for a person meanwhile (rejected in the console,
+	// say) is left alone instead of being resumed.
+	scheduled bool
 }
 
 // blockError stops the job for a human.
@@ -185,6 +189,9 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		return err
 	}
 	defer unlock()
+	if e.scheduled && job.Status == state.StatusBlocked {
+		return nil
+	}
 	if e.approving != "" {
 		// Checked before anything changes: a gate rejected, approved or
 		// prepared again by someone else since it was shown is left alone.
@@ -397,28 +404,28 @@ func (e *Engine) confirmGate(job *state.Job, stage string) bool {
 // prepared earlier for the same stage is kept, with any edits made to it.
 func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) error {
 	job := jc.job
-	context := strings.Join([]string{job.Upstream, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.Fork, job.Branch}, "|")
+	// What the text is prepared against: where it goes and how the branch
+	// gets there. A change to any of it prepares the gate again.
+	context := strings.Join([]string{job.Upstream, job.Branch, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.ForkURL(e.Identity.Login),
+		jc.prof.Update, fmt.Sprint(jc.prof.ForcePush)}, "|")
 	if g := job.Gate; g != nil && g.Stage == stage && (g.Context == context || g.Kind == state.GatePRComment) {
+		e.lockUnknownWrite(job, g)
 		return nil
 	}
 	g := &state.Gate{Stage: stage, Kind: state.GateStage, Summary: "run stage " + stage, Context: context, PreparedAt: e.now()}
 	switch stage {
 	case "claim":
-		text := job.ClaimText
-		if text == "" {
+		var text string
+		if in := job.Intent("claim"); in != nil && in.State == state.IntentPending && job.ClaimText != "" {
+			// Retrying a write whose outcome is unknown: the text that was
+			// attempted.
+			text = job.ClaimText
+		} else {
 			rendered, err := e.claimText(jc)
 			if err != nil {
 				return block("render claim: %v", err)
 			}
 			text = rendered
-		}
-		if in := job.Intent("claim"); in != nil && in.State == state.IntentPending {
-			// An earlier attempt may already have posted the claim: it is
-			// read back first and posted only if missing, so its text cannot
-			// be edited any more.
-			g.Target, g.Body = fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
-			g.Summary = fmt.Sprintf("finish posting the claim comment on %s#%d (an earlier attempt's outcome is unknown; it is read back first and posted only if missing):", job.Upstream, job.Issue)
-			break
 		}
 		g.Kind, g.Target, g.Body = state.GateIssueComment, fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
 		g.Summary = fmt.Sprintf("post this claim comment on %s#%d:", job.Upstream, job.Issue)
@@ -441,8 +448,30 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 	case "babysit":
 		g.Summary = "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push fixes; a plain reply is shown for approval first)"
 	}
+	e.lockUnknownWrite(job, g)
 	job.Gate = g
 	return nil
+}
+
+// lockUnknownWrite makes a gate's text read-only when the write it belongs
+// to was attempted with an unknown outcome: the write may already be on
+// GitHub, and read-back would accept it whatever the gate now says.
+func (e *Engine) lockUnknownWrite(job *state.Job, g *state.Gate) {
+	id := ""
+	switch g.Kind {
+	case state.GateIssueComment:
+		id = "claim"
+	case state.GatePRCreate:
+		id = "pr-create"
+	case state.GatePRComment:
+		id = g.Intent
+	}
+	in := job.Intent(id)
+	if id == "" || in == nil || in.State != state.IntentPending || g.Locked {
+		return
+	}
+	g.Locked = true
+	g.Summary = "finish this write; an earlier attempt's outcome is unknown, so it is read back first and posted only if missing: " + g.Summary
 }
 
 // Abandon gives up on a job: posts "Abandon:" if a claim is live, and marks

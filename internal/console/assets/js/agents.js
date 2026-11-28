@@ -43,22 +43,30 @@ function pools(rep, reload, draw) {
             : h('div', { class: 'faint' }, 'empty: jobs cannot run this stage'))));
   });
   const submit = async (accept) => {
+    let sent = null;
     ui.flash = null;
     try {
       if (!Object.keys(ui.drafts).length) {
         ui.flash = { text: 'Nothing changed.' };
         return draw();
       }
-      // Warnings are accepted only for the exact pools they were shown for.
-      const checked = JSON.stringify(ui.drafts);
-      const res = await api.post('/agents/pools', { version: ui.base, pools: ui.drafts, acceptWarnings: Boolean(accept) && ui.warned === checked });
+      // The pools as sent: warnings are accepted only for exactly these,
+      // and answers apply to them, not to edits made while waiting.
+      sent = { ...ui.drafts };
+      const checked = JSON.stringify(sent);
+      const res = await api.post('/agents/pools', { version: ui.base, pools: sent, acceptWarnings: Boolean(accept) && ui.warned === checked });
       ui.flash = { text: res.warnings && res.warnings.length ? 'Saved with warnings.' : 'Saved to the config file.' };
       ui.warnings = null;
-      ui.drafts = null;
+      ui.warned = null;
+      // Edits made while saving stay as a draft on top of the saved version.
+      for (const k of Object.keys(sent)) if (ui.drafts[k] === sent[k]) delete ui.drafts[k];
+      ui.base = res.version;
+      if (!Object.keys(ui.drafts).length) ui.drafts = null;
+      else ui.flash = { kind: 'warn', text: 'Saved what was sent. Edits you made while it was saving are not saved yet.' };
     } catch (err) {
       if (err.status === 409 && err.body.warnings) {
         ui.warnings = err.body.warnings;
-        ui.warned = JSON.stringify(ui.drafts);
+        ui.warned = JSON.stringify(sent);
       }
       else if (err.status === 409) ui.flash = { kind: 'error', text: 'The config file changed since you started editing. Reset to load the current pools, then make your change again.' };
       else ui.flash = { kind: 'error', text: err.message };
