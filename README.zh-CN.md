@@ -65,7 +65,7 @@ gh assistant status                              # 磁盘上的 Job
 | `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | 列出 open issue 并做硬过滤：任何提到认领或接手的评论（`claim`、`claiming`、`take over`、`I'll take this`；`Abandon:` 视为释放，过期认领会注明）、同仓库关联的 open 或已合并 PR（关闭引用、交叉引用、connected 事件）、assignee、RFC/设计讨论、"等待报告者"类标签；其余按 profile 的路径、关键词和维护者开的 follow-up 打分。`--mark-seen` 才把本次结果记到 `seen/<repo>.json`。 |
 | `status [--json]` | 列出 `jobs/*.json`（原子写、带 schema 版本）。 |
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
-| `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
+| `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败（check run 和 commit status）就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
 | `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。`--once` 在本轮有任何操作失败时以非零退出。 |
 
@@ -132,7 +132,8 @@ GitHub 不会审核扩展；和安装任何扩展一样，请先看过源码。
 
 - 自己仓库的 (b) 合并闸门、(c) CI 值班，以及 (d) issue 整理。
 - 用变异检查验证"去掉修复后测试会失败"，而不是只信 agent 的报告。
-- 代为创建 fork（单独的闸门）；目前 submit 遇到没有 fork 会停下并打印 `gh repo fork` 命令。
+- 代为创建 fork（单独的闸门）；目前 submit 遇到没有 fork 会停下并打印 `gh repo fork` 命令。暂不支持组织名下的 fork（`gh pr create --head` 只接受用户）。
+- 在操作系统级沙箱中运行验证命令；目前它们以你的用户身份运行，环境中去掉了 GitHub 凭证，但仍有你的文件访问权限。
 - 支持更多 agent CLI（provider 接口：检测、模型目录、运行）。
 - 涉及他人身份或个人信息的动作永远交给人。
 

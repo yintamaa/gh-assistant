@@ -185,6 +185,12 @@ func (c *Client) Status(ctx context.Context, dir string) (changed, untracked []s
 	return changed, untracked, nil
 }
 
+// TrackedDiff returns the uncommitted changes to tracked files (staged and
+// unstaged) as a patch.
+func (c *Client) TrackedDiff(ctx context.Context, dir string) (string, error) {
+	return c.git(ctx, dir, "diff", "HEAD")
+}
+
 // Diff returns the diff of HEAD against base (merge-base form).
 func (c *Client) Diff(ctx context.Context, dir, base string) (string, error) {
 	return c.git(ctx, dir, "diff", base+"...HEAD")

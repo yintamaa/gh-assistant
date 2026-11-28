@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -197,23 +198,57 @@ type PRInfo struct {
 	Body string `json:"body"`
 }
 
-// FindPRs returns the PRs in repo (any state) whose head is
-// headOwner:branch.
+// FindPRs returns the PRs in repo (any state) whose head is exactly
+// headOwner:branch. The REST filter matches owner and branch on the server,
+// so other forks' PRs with the same branch name cannot crowd ours out.
 func (c *Client) FindPRs(ctx context.Context, repo, headOwner, branch string) ([]PRInfo, error) {
-	out, err := c.runner.Run(ctx, "", "gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20",
-		"--json", "number,url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner,body")
+	owner, name, err := splitRepo(repo)
 	if err != nil {
 		return nil, err
 	}
-	var prs []PRInfo
-	if err := json.Unmarshal(out, &prs); err != nil {
-		return nil, fmt.Errorf("decode pr list: %w", err)
+	if !validBranch(branch) || headOwner == "" || strings.ContainsAny(headOwner, "/:?&# ") {
+		return nil, fmt.Errorf("invalid head %s:%s", headOwner, branch)
+	}
+	ep := fmt.Sprintf("repos/%s/%s/pulls?state=all&per_page=100&head=%s", owner, name, url.QueryEscape(headOwner+":"+branch))
+	type restPR struct {
+		Number   int     `json:"number"`
+		URL      string  `json:"html_url"`
+		State    string  `json:"state"`
+		MergedAt *string `json:"merged_at"`
+		Body     string  `json:"body"`
+		Base     struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		Head struct {
+			Ref  string `json:"ref"`
+			SHA  string `json:"sha"`
+			Repo *struct {
+				Owner struct {
+					Login string `json:"login"`
+				} `json:"owner"`
+			} `json:"repo"`
+		} `json:"head"`
+	}
+	prs, err := getPaginated[restPR](ctx, c, ep)
+	if err != nil {
+		return nil, err
 	}
 	var mine []PRInfo
-	for _, pr := range prs {
-		if pr.HeadRefName == branch && strings.EqualFold(pr.HeadOwner.Login, headOwner) {
-			mine = append(mine, pr)
+	for _, p := range prs {
+		if p.Head.Ref != branch || p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.Owner.Login, headOwner) {
+			continue
 		}
+		info := PRInfo{Number: p.Number, URL: p.URL, BaseRefName: p.Base.Ref, HeadRefName: p.Head.Ref, HeadRefOid: p.Head.SHA, Body: p.Body}
+		switch {
+		case p.State == "open":
+			info.State = "OPEN"
+		case p.MergedAt != nil:
+			info.State = "MERGED"
+		default:
+			info.State = "CLOSED"
+		}
+		info.HeadOwner.Login = p.Head.Repo.Owner.Login
+		mine = append(mine, info)
 	}
 	return mine, nil
 }
@@ -254,6 +289,40 @@ func (c *Client) CheckRuns(ctx context.Context, repo, ref string) ([]CheckRun, e
 			return nil, fmt.Errorf("decode %s: %w", endpoint, err)
 		}
 		out = append(out, page.CheckRuns...)
+	}
+	return out, nil
+}
+
+// CommitStatuses returns the legacy commit statuses (external CI) for ref as
+// check runs: a failing or erroring status becomes a "failure" conclusion.
+func (c *Client) CommitStatuses(ctx context.Context, repo, ref string) ([]CheckRun, error) {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !validBranch(ref) && !shaRe.MatchString(ref) {
+		return nil, fmt.Errorf("invalid ref %q", ref)
+	}
+	var resp struct {
+		Statuses []struct {
+			Context   string `json:"context"`
+			State     string `json:"state"`
+			TargetURL string `json:"target_url"`
+		} `json:"statuses"`
+	}
+	if err := c.getJSON(ctx, fmt.Sprintf("repos/%s/%s/commits/%s/status?per_page=100", owner, name, ref), &resp); err != nil {
+		return nil, err
+	}
+	out := make([]CheckRun, 0, len(resp.Statuses))
+	for _, st := range resp.Statuses {
+		cr := CheckRun{Name: st.Context, Status: "completed", Conclusion: st.State, DetailsURL: st.TargetURL, HeadSHA: ref}
+		if st.State == "pending" {
+			cr.Status = "in_progress"
+		}
+		if st.State == "error" {
+			cr.Conclusion = "failure"
+		}
+		out = append(out, cr)
 	}
 	return out, nil
 }

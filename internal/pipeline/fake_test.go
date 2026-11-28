@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -116,10 +117,12 @@ func fakeGH(args []string) int {
 	w.Calls = append(w.Calls, args)
 	out, code := w.handle(args)
 	saveJSON("GHA_WORLD", &w)
-	fmt.Print(out)
 	if code != 0 {
-		fmt.Fprintln(os.Stderr, "fake gh error")
+		// Like gh: errors (such as "HTTP 404") go to stderr.
+		fmt.Fprintln(os.Stderr, "fake gh error", out)
+		return code
 	}
+	fmt.Print(out)
 	return code
 }
 
@@ -250,6 +253,34 @@ func (w *world) handle(args []string) (string, int) {
 			b = []byte("[]")
 		}
 		return string(b), 0
+	case strings.HasPrefix(endpoint, "repos/example/demo/pulls?"):
+		if w.FailReads > 0 {
+			w.FailReads--
+			return "", 1
+		}
+		head := ""
+		if u, err := url.Parse(endpoint); err == nil {
+			head = u.Query().Get("head")
+		}
+		owner, branch, _ := strings.Cut(head, ":")
+		out := []map[string]any{}
+		for _, p := range w.PRs {
+			if p.Head == branch && p.HeadOwner == owner {
+				state, merged := "open", any(nil)
+				if p.State == "CLOSED" {
+					state = "closed"
+				}
+				if p.State == "MERGED" {
+					state, merged = "closed", "2026-11-28T00:00:00Z"
+				}
+				out = append(out, map[string]any{"number": p.Number, "html_url": w.url("pull", p.Number, 0), "state": state, "merged_at": merged, "body": p.Body,
+					"base": map[string]string{"ref": "main"}, "head": map[string]any{"ref": p.Head, "sha": p.HeadOid, "repo": map[string]any{"owner": map[string]string{"login": p.HeadOwner}}}})
+			}
+		}
+		b, _ := json.Marshal(out)
+		return string(b), 0
+	case strings.HasPrefix(endpoint, "repos/example/demo/commits/") && strings.Contains(endpoint, "/status?"):
+		return `{"statuses":[]}`, 0
 	case strings.HasPrefix(endpoint, "repos/example/demo/pulls/") && strings.Contains(endpoint, "/comments"):
 		b, _ := json.Marshal(w.PRComments)
 		if w.PRComments == nil {

@@ -394,6 +394,10 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 		if err == nil {
 			break
 		}
+		var b blockError
+		if errors.As(err, &b) {
+			return ans, err // not a test failure the agent could fix
+		}
 		if attempt >= maxVerifyAttempts {
 			return ans, block("verify still fails after %d implement attempts: %v", attempt, err)
 		}
@@ -478,6 +482,13 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Tracked content must be the same after verify: a command that
+	// regenerates or formats files would otherwise pass on content that is
+	// not what gets committed and pushed.
+	trackedBefore, err := jc.gh.TrackedDiff(ctx, job.Worktree)
+	if err != nil {
+		return "", err
+	}
 	defer func() {
 		_, after, err := jc.gh.Status(ctx, job.Worktree)
 		if err != nil {
@@ -501,6 +512,7 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 		cmd := exec.CommandContext(vctx, "sh", "-c", cmdline)
 		cmd.Dir = job.Worktree
 		cmd.WaitDelay = 5 * time.Second
+		agents.KillGroupOnCancel(cmd)
 		// Repository scripts are third-party code: run them without GitHub
 		// credentials.
 		cmd.Env = agents.SafeEnv(noauth)
@@ -520,6 +532,11 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 		if err != nil {
 			return "$ " + cmdline + "\n" + tail.String(), fmt.Errorf("%q failed: %v (log %s)", cmdline, err, log)
 		}
+	}
+	if trackedAfter, err := jc.gh.TrackedDiff(ctx, job.Worktree); err != nil {
+		return "", err
+	} else if trackedAfter != trackedBefore {
+		return "", block("the verify commands modified tracked files; make them check-only (for example a formatter's --check mode)")
 	}
 	return "", nil
 }
@@ -763,6 +780,9 @@ func quoteList(items []string) string {
 func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
 	url := prof.ForkURL(e.Identity.Login)
+	if url != "" && (sameRemote(url, "https://github.com/"+prof.Upstream) || sameRemote(url, e.upstreamURL(prof.Upstream))) {
+		return block("the configured fork %s is the upstream itself; set profile.fork to your fork", url)
+	}
 	if fetchURL, err := jc.gh.RemoteURL(ctx, job.Worktree, prof.ForkRemote); err == nil {
 		pushURLs, err := jc.gh.RemotePushURLs(ctx, job.Worktree, prof.ForkRemote)
 		if err != nil {
@@ -804,6 +824,9 @@ func (e *Engine) checkForkParent(ctx context.Context, jc *jobCtx) error {
 	}
 	name := e.Identity.Login + "/" + prof.Name()
 	r, err := jc.gh.GetRepo(ctx, name)
+	if err != nil && !errors.Is(err, ghx.ErrNotFound) {
+		return fmt.Errorf("check fork %s: %w", name, err) // transient: retried next run
+	}
 	if err != nil || !r.Fork {
 		return block("no fork %s found; create it with `gh repo fork %s --clone=false --remote=false` and re-run", name, prof.Upstream)
 	}
@@ -830,6 +853,10 @@ func (e *Engine) setForkOwner(jc *jobCtx) error {
 	}
 	if jc.job.ForkOwner == "" {
 		return block("cannot tell the fork owner; set profile.fork")
+	}
+	// gh pr create --head <owner>:<branch> only supports a user as owner.
+	if e.Identity.Login != "" && !strings.EqualFold(jc.job.ForkOwner, e.Identity.Login) {
+		return block("fork owner %s is not your account %s; forks owned by organizations are not supported yet", jc.job.ForkOwner, e.Identity.Login)
 	}
 	return nil
 }

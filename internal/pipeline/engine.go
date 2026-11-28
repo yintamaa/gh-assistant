@@ -152,6 +152,15 @@ func (e *Engine) logDir(job *state.Job) string {
 // skippable stages can be turned off without stopping the pipeline.
 var skippable = map[string]bool{"claim": true}
 
+func stageIndex(stage string) int {
+	for i, s := range state.Stages {
+		if s == stage {
+			return i
+		}
+	}
+	return -1
+}
+
 func nextStage(stage string) string {
 	for i, s := range state.Stages {
 		if s == stage && i+1 < len(state.Stages) {
@@ -181,6 +190,12 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 	}
 	if e.Agents != nil {
 		e.Agents.LogDir = e.logDir(job)
+	}
+	if e.Until != "" && stageIndex(job.Stage) > stageIndex(e.Until) {
+		// Already past the requested stop: do nothing rather than run the
+		// next stage (which may write to GitHub).
+		e.printf("%s is at %s, past --until %s; nothing to do", job.ID, job.Stage, e.Until)
+		return nil
 	}
 	for !job.Terminal() {
 		stage := job.Stage

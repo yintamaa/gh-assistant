@@ -1065,6 +1065,56 @@ func TestExistingBranchOfTheSameNameIsNotReused(t *testing.T) {
 	}
 }
 
+func TestUntilAlreadyPassedDoesNothing(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Stage != "submit" {
+		t.Fatalf("stage=%s", job.Stage)
+	}
+	// Same command again: already past review, so nothing runs.
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.readWorld().PRs) != 0 || e.reload(job).Stage != "submit" {
+		t.Fatal("ran past --until")
+	}
+}
+
+func TestForkEqualToUpstreamIsRefused(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.cfg.Profiles["demo"]
+	p.Fork = "git@github.com:example/demo.git"
+	e.cfg.Profiles["demo"] = p
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "is the upstream itself") {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestVerifyThatRewritesTrackedFilesIsRejected(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.cfg.Profiles["demo"]
+	p.Verify = []string{"test -f fix.txt && echo rewritten > README.md"}
+	e.cfg.Profiles["demo"] = p
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "modified tracked files") || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
 func TestWritesDisabledRefuses(t *testing.T) {
 	e := newEnv(t, "")
 	e.eng.AllowWrites = false

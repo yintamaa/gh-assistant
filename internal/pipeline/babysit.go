@@ -193,6 +193,20 @@ func (e *Engine) reviewChange(ctx context.Context, jc *jobCtx, what string) erro
 	return nil
 }
 
+// allChecks returns check runs and legacy commit statuses for ref, so CI
+// that reports through statuses is not missed.
+func allChecks(ctx context.Context, jc *jobCtx, ref string) ([]ghx.CheckRun, error) {
+	runs, err := jc.gh.CheckRuns(ctx, jc.job.Upstream, ref)
+	if err != nil {
+		return nil, err
+	}
+	statuses, err := jc.gh.CommitStatuses(ctx, jc.job.Upstream, ref)
+	if err != nil {
+		return nil, err
+	}
+	return append(runs, statuses...), nil
+}
+
 var runIDRe = regexp.MustCompile(`/actions/runs/(\d+)`)
 
 func failed(c ghx.CheckRun) bool {
@@ -208,7 +222,7 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 	if head == "" {
 		return nil
 	}
-	runs, err := jc.gh.CheckRuns(ctx, job.Upstream, head)
+	runs, err := allChecks(ctx, jc, head)
 	if err != nil {
 		return err
 	}
@@ -229,7 +243,7 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 		return fmt.Errorf("read recent %s commits: %w", prof.DefaultBranch, err)
 	}
 	for _, sha := range shas {
-		baseRuns, err := jc.gh.CheckRuns(ctx, job.Upstream, sha)
+		baseRuns, err := allChecks(ctx, jc, sha)
 		if err != nil {
 			return fmt.Errorf("read checks of %s: %w", short(sha), err)
 		}

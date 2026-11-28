@@ -140,6 +140,7 @@ func (r *Runner) run(ctx context.Context, role, dir, command string, args []stri
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
+	KillGroupOnCancel(cmd)
 	empty, err := os.MkdirTemp("", "gh-assistant-noauth-*")
 	if err != nil {
 		return nil, "", err

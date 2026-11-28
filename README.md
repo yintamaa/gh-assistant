@@ -80,7 +80,7 @@ gh assistant status                              # jobs on disk
 | `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | Lists open issues and applies hard filters: any comment about claiming or taking the issue (`claim`, `claiming`, `take over`, `I'll take this`; `Abandon:` releases it; stale claims are flagged), a linked open or merged PR in the same repository (closing reference, cross-reference, connected event), an assignee, RFC/design discussions, labels that mean "waiting for the reporter". Scores the rest by profile paths and keywords and maintainer follow-ups. `--mark-seen` records what was shown in `seen/<repo>.json`. |
 | `status [--json]` | Lists jobs in `jobs/*.json` (atomic writes, schema-versioned). |
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
-| `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
+| `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks (check runs and commit statuses) caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
 | `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). `--once` exits non-zero if anything in the pass failed. |
 
@@ -191,6 +191,9 @@ Extensions are not verified by GitHub; review the source before installing, as w
 - (b) Merge gate, (c) CI on-call for your own repositories, (d) issue triage.
 - Mutation checks for "the test fails without the fix" instead of trusting the agent's report.
 - Creating the fork for you (behind its own gate); today `submit` stops and prints the `gh repo fork` command.
+  Forks owned by an organization are not supported yet (`gh pr create --head` only accepts a user).
+- Running verify commands in an OS-level sandbox; today they run as your user with GitHub credentials removed
+  from the environment, but with your file access.
 - More agent CLIs (provider interface: detect, model catalog, run).
 - Actions that involve other people's identity or personal data always go to a human.
 
