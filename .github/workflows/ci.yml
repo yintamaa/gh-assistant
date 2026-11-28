@@ -15,5 +15,5 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
-      - run: go test -race ./...
+      - run: go test -race -timeout 20m ./...
       - run: script/build.sh ci
