@@ -221,14 +221,27 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 			}
 			return e.settle(job, stage, wait("stage %s is turned off in gates", stage))
 		case config.GateConfirm:
-			if e.Confirm == nil || !e.Confirm(job, stage, e.summary(jc, stage)) {
-				return e.settle(job, stage, wait("waiting for confirmation of %s (re-run with --yes to approve)", stage))
+			// The gate's text is prepared and saved before anyone is asked,
+			// so what is approved (on a terminal, with --yes or in the
+			// console) is exactly what the stage writes.
+			if err := e.prepareGate(ctx, jc, stage); err != nil {
+				return e.settle(job, stage, err)
+			}
+			if err := e.save(job); err != nil {
+				return err
+			}
+			if !e.confirmGate(job, stage) {
+				return e.settle(job, stage, wait("%s%s (re-run with --yes to approve)", confirmPrefix, stage))
 			}
 		}
 		e.printf("%s: %s", job.ID, stage)
 		err := e.runStage(ctx, jc, stage)
 		if err != nil {
 			return e.settle(job, stage, err)
+		}
+		if job.Gate != nil && job.Gate.Stage == stage {
+			// The stage ran: its gate text was used (or is out of date).
+			job.Gate = nil
 		}
 		if err := e.save(job); err != nil {
 			return err
@@ -332,23 +345,68 @@ func (e *Engine) requireWorktree(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
-// summary describes what a confirm gate is approving.
-func (e *Engine) summary(jc *jobCtx, stage string) string {
+// confirmPrefix starts the reason of a job waiting at a confirm gate.
+const confirmPrefix = "waiting for confirmation of "
+
+// PendingGate returns the confirm gate job is waiting at, or nil. A job
+// waiting for another reason (a claim limit, a gate turned off) has none.
+func PendingGate(job *state.Job) *state.Gate {
+	if job.Status != state.StatusWaiting || job.Gate == nil || job.Gate.Stage != job.Stage || !strings.HasPrefix(job.Reason, confirmPrefix) {
+		return nil
+	}
+	return job.Gate
+}
+
+// confirmGate asks Confirm about job.Gate and records the answer on it.
+func (e *Engine) confirmGate(job *state.Job, stage string) bool {
+	job.Gate.Approved = false
+	if e.Confirm == nil || !e.Confirm(job, stage, job.Gate.Describe()) {
+		return false
+	}
+	if job.Gate != nil {
+		job.Gate.Approved = true
+	}
+	return true
+}
+
+// prepareGate records what a confirm gate approves: the claim comment, the
+// pull request title and body, or a description of the stage. A gate
+// prepared earlier for the same stage is kept, with any edits made to it.
+func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) error {
 	job := jc.job
+	if g := job.Gate; g != nil && g.Stage == stage {
+		return nil
+	}
+	g := &state.Gate{Stage: stage, Kind: state.GateStage, Summary: "run stage " + stage, PreparedAt: e.now()}
 	switch stage {
 	case "claim":
 		text, err := e.claimText(jc)
 		if err != nil {
-			return "post a claim comment (could not render: " + err.Error() + ")"
+			return block("render claim: %v", err)
 		}
-		return fmt.Sprintf("post this claim comment on %s#%d:\n\n%s", job.Upstream, job.Issue, text)
+		g.Kind, g.Target, g.Body = state.GateIssueComment, fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
+		g.Summary = fmt.Sprintf("post this claim comment on %s#%d:", job.Upstream, job.Issue)
 	case "submit":
-		return fmt.Sprintf("merge origin/%s, re-run verify, push %s to %s and open a PR on %s titled %q",
-			jc.prof.DefaultBranch, job.Branch, jc.prof.ForkRemote, job.Upstream, job.PRTitle)
+		g.Summary = fmt.Sprintf("merge origin/%s, re-run verify, push %s to %s and open a PR on %s",
+			jc.prof.DefaultBranch, job.Branch, jc.prof.ForkRemote, job.Upstream)
+		if in := job.Intent("pr-create"); job.PR == 0 && (in == nil || in.State != state.IntentDone) {
+			// The reply agent writes the description in the worktree, so it
+			// must be this job's worktree first.
+			if err := e.requireWorktree(ctx, jc); err != nil {
+				return err
+			}
+			if e.Agents != nil {
+				e.Agents.LogDir = e.logDir(job)
+			}
+			g.Kind, g.Target = state.GatePRCreate, job.Upstream
+			g.Title, g.Body = e.prText(ctx, jc)
+			g.Summary += " with this title and description:"
+		}
 	case "babysit":
-		return "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push and comment)"
+		g.Summary = "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push fixes; a plain reply is shown for approval first)"
 	}
-	return "run stage " + stage
+	job.Gate = g
+	return nil
 }
 
 // Abandon gives up on a job: posts "Abandon:" if a claim is live, and marks

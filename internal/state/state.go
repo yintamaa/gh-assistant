@@ -116,6 +116,8 @@ type BabysitState struct {
 	// Pending is a comment batch whose fix is committed but whose push or
 	// reply has not been confirmed yet.
 	Pending *PendingFix `json:"pending,omitempty"`
+	// PR is what the last pass saw on the pull request.
+	PR *PRSummary `json:"pr,omitempty"`
 }
 
 // PendingFix lets babysit finish a review-comment fix after an interruption.
@@ -175,9 +177,11 @@ type Job struct {
 	Attempts  []Attempt     `json:"attempts,omitempty"`
 	Events    []Event       `json:"events,omitempty"`
 	Babysit   *BabysitState `json:"babysit,omitempty"`
-	Outcome   string        `json:"outcome,omitempty"`
-	CreatedAt time.Time     `json:"createdAt"`
-	UpdatedAt time.Time     `json:"updatedAt"`
+	// Gate is the confirm gate the job is waiting at (or was last asked).
+	Gate      *Gate     `json:"gate,omitempty"`
+	Outcome   string    `json:"outcome,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // maxEvents bounds the history kept in the job file.

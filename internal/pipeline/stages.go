@@ -274,9 +274,16 @@ func (e *Engine) claim(ctx context.Context, jc *jobCtx) error {
 			}
 		}
 	}
-	text, err := e.claimText(jc)
-	if err != nil {
-		return block("render claim: %v", err)
+	// The text approved at the gate (possibly edited) is what is posted.
+	text := ""
+	if g := job.Gate; g != nil && g.Stage == "claim" && g.Kind == state.GateIssueComment {
+		text = g.Body
+	} else {
+		rendered, err := e.claimText(jc)
+		if err != nil {
+			return block("render claim: %v", err)
+		}
+		text = rendered
 	}
 	job.ClaimText = text
 	url, err := e.comment(ctx, jc, "claim", job.Issue, text, false)
@@ -961,7 +968,10 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 	}
 	head := job.ForkOwner + ":" + job.Branch
 	var title, body string
-	if in := job.Intent("pr-create"); in == nil || in.State != state.IntentDone {
+	if g := job.Gate; g != nil && g.Stage == "submit" && g.Kind == state.GatePRCreate {
+		// The text approved at the gate (possibly edited).
+		title, body = g.Title, g.Body
+	} else if in := job.Intent("pr-create"); in == nil || in.State != state.IntentDone {
 		title, body = e.prText(ctx, jc)
 	}
 	receipt, err := e.write(ctx, job, writeOp{
