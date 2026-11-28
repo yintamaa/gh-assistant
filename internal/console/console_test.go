@@ -60,24 +60,32 @@ func newHarness(t *testing.T, opt Options, seed bool) *harness {
 	return h
 }
 
-// login exchanges the token for a session and reads the CSRF token.
+// login exchanges the token for a session cookie and the session key the
+// redirect carries in its fragment, as the page does.
 func (h *harness) login() {
 	h.t.Helper()
-	resp, err := h.client.Get(h.ts.URL + "/?token=" + h.srv.Token())
+	c := *h.client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Get(h.ts.URL + "/?token=" + h.srv.Token())
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	resp.Body.Close()
-	var sess struct{ CSRF string }
-	if code := h.getJSON("/api/session", &sess); code != 200 || sess.CSRF == "" {
-		h.t.Fatalf("session: %d %+v", code, sess)
+	loc := resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/#key=") {
+		h.t.Fatalf("redirect %q", loc)
 	}
-	h.csrf = sess.CSRF
+	h.csrf = strings.TrimPrefix(loc, "/#key=")
+	if code := h.getJSON("/api/session", nil); code != 200 {
+		h.t.Fatalf("session: %d", code)
+	}
 }
 
 func (h *harness) getJSON(path string, v any) int {
 	h.t.Helper()
-	resp, err := h.client.Get(h.ts.URL + path)
+	req, _ := http.NewRequest(http.MethodGet, h.ts.URL+path, nil)
+	req.Header.Set(keyHeader, h.csrf)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -94,7 +102,7 @@ func (h *harness) post(path string, body any, v any) int {
 	req, _ := http.NewRequest(http.MethodPost, h.ts.URL+path, strings.NewReader(string(data)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", h.ts.URL)
-	req.Header.Set(csrfHeader, h.csrf)
+	req.Header.Set(keyHeader, h.csrf)
 	resp, err := h.client.Do(req)
 	if err != nil {
 		h.t.Fatal(err)
@@ -127,12 +135,18 @@ func TestAuthAndOriginChecks(t *testing.T) {
 	}
 	resp.Body.Close()
 	c := resp.Cookies()
-	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" || len(c) != 1 || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode {
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "/#key=") || len(c) != 1 || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode {
 		t.Fatalf("exchange: %d %q %+v", resp.StatusCode, resp.Header.Get("Location"), c)
 	}
 	h.login()
 	if code := h.getJSON("/api/overview", nil); code != http.StatusOK {
 		t.Fatalf("with session: %d", code)
+	}
+	// The cookie alone (as another server on this host would receive it) is
+	// not a session: reads and writes also need the key from the fragment.
+	bare, _ := http.NewRequest(http.MethodGet, h.ts.URL+"/api/session", nil)
+	if resp, err := h.client.Do(bare); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("cookie without key: %v %v", resp.StatusCode, err)
 	}
 	// DNS rebinding: a Host other than the server's is refused, even with
 	// a valid session.
@@ -153,7 +167,7 @@ func TestAuthAndOriginChecks(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, h.ts.URL+"/api/jobs/"+waiting+"/reject", strings.NewReader(`{"token":"x","reason":"no"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", h.ts.URL)
-		req.Header.Set(csrfHeader, h.csrf)
+		req.Header.Set(keyHeader, h.csrf)
 		mut(req)
 		resp, err := h.client.Do(req)
 		if err != nil {
@@ -168,11 +182,11 @@ func TestAuthAndOriginChecks(t *testing.T) {
 	if code := reject(func(r *http.Request) { r.Header.Del("Origin"); r.Header.Set("Sec-Fetch-Site", "cross-site") }); code != http.StatusForbidden {
 		t.Fatalf("cross-site POST: %d", code)
 	}
-	if code := reject(func(r *http.Request) { r.Header.Del(csrfHeader) }); code != http.StatusForbidden {
-		t.Fatalf("missing CSRF header: %d", code)
+	if code := reject(func(r *http.Request) { r.Header.Del(keyHeader) }); code != http.StatusForbidden {
+		t.Fatalf("missing session key: %d", code)
 	}
-	if code := reject(func(r *http.Request) { r.Header.Set(csrfHeader, "wrong") }); code != http.StatusForbidden {
-		t.Fatalf("wrong CSRF header: %d", code)
+	if code := reject(func(r *http.Request) { r.Header.Set(keyHeader, "wrong") }); code != http.StatusForbidden {
+		t.Fatalf("wrong session key: %d", code)
 	}
 	if code := reject(func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }); code != http.StatusUnsupportedMediaType {
 		t.Fatalf("form-like POST: %d", code)
@@ -269,7 +283,9 @@ func TestThirdPartyTextIsSentAsEscapedJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/api/overview", "/api/inbox", "/api/jobs/widgets-999"} {
-		resp, err := h.client.Get(h.ts.URL + p)
+		req, _ := http.NewRequest(http.MethodGet, h.ts.URL+p, nil)
+		req.Header.Set(keyHeader, h.csrf)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -769,6 +785,7 @@ func TestRemoteConsoleChecksHostAndKeepsVerifyReadOnly(t *testing.T) {
 	for host, want := range map[string]int{"192.0.2.10:" + port: 200, "192.0.2.10:1": 403, "attacker.example:" + port: 403, "localhost:" + port: 200} {
 		req, _ := http.NewRequest(http.MethodGet, h.ts.URL+"/api/overview", nil)
 		req.Host = host
+		req.Header.Set(keyHeader, h.csrf)
 		resp, err := h.client.Do(req)
 		if err != nil {
 			t.Fatal(err)

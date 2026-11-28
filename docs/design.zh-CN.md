@@ -103,7 +103,7 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 
 - **页面。** 看板（按仓库和阶段排列的 Job）、待处理（带原文的待批准闸门：批准、修改后批准、拒绝；停下的 Job：继续、放弃）、Job 详情（时间线、固定的 Execution、评审问题、写入账本、日志末尾）、仓库（闸门、`activeClaimsPerRepo`，以及 profile 的扫描提示、验证命令和认领模板；只读的 bind 草稿，确认后才保存）、Agent（CLI、模型目录、经解析器和模型目录校验的角色池）、Watch（心跳、最近一次扫描、候选与跳过原因）。页面可见时每 4 秒轮询一次 JSON API。
 - **批准绑定原文。** 页面提交闸门的 token（阶段、类型、文本和准备时间的摘要）。引擎在 Job 锁内只批准 token 一致的闸门；若期间闸门被重新准备过，则什么也不批准；如果运行到的第一个阶段不是被批准的那个，或它的闸门已不是 `confirm`，运行在做任何事之前就停下。批准 babysit 回复草稿只发出这条回复并结束本轮。修改后的文本在阶段运行前替换闸门原文；它不能为空、有长度上限，PR 描述必须保留关闭 issue 的引用，且不能包含 `gh-assistant` 标记，以免干扰回读。
-- **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，所有 API 调用都需要它。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话的 CSRF 头；其他方法一律拒绝。cookie 名带端口，两个控制台不会互相覆盖会话（cookie 按主机而不是端口划分）。使用 `--allow-remote` 时，`Host` 只接受本机自己的地址，控制台不能设置验证命令（无论是编辑 profile 还是带验证命令的 bind 草稿）；明文 HTTP 不加密，访问另一台机器上的控制台推荐用 SSH 隧道连到回环监听。已在运行的 `watch` 沿用启动时的配置。
+- **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，以及经重定向 URL 片段下发的会话密钥（页面存在本源存储里，以 `X-GHA-Key` 发送）；所有 API 调用两者都要，因此浏览器同样会发给本机其他端口的 cookie 本身并不够用。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话密钥；其他方法一律拒绝。cookie 名带端口，两个控制台不会互相覆盖会话（cookie 按主机而不是端口划分）。使用 `--allow-remote` 时，`Host` 只接受本机自己的地址，控制台不能设置验证命令（无论是编辑 profile 还是带验证命令的 bind 草稿）；明文 HTTP 不加密，访问另一台机器上的控制台推荐用 SSH 隧道连到回环监听。已在运行的 `watch` 沿用启动时的配置。
 - **文本只是文本。** API 返回做了 HTML 转义的 JSON；页面用 `textContent` 构建每个元素，从不把数据当标记解析；链接只指向 `https://github.com/`；严格的 Content-Security-Policy 不允许内联脚本和样式。日志末尾有上限（64 KiB）并去掉终端转义序列。本地路径以 `~` 相对显示。
 - **打包。** 只用标准库：`net/http`、`embed`、原生 JavaScript 模块和一个样式表。构建时不需要 Node 工具链，运行时不依赖 CDN。
 

@@ -5,10 +5,12 @@
 // GitHub writer) and every config edit through config.Update.
 //
 // Security model: the server listens on loopback by default; a random token
-// printed at start is exchanged once for an HttpOnly, SameSite=Strict
-// session cookie; every API call needs that cookie; the Host header must
-// name the server (DNS rebinding); state-changing requests must be
-// same-origin and carry the session's CSRF header. Third-party text is only
+// printed at start is exchanged for an HttpOnly, SameSite=Strict session
+// cookie plus a per-session key that reaches only the page (in the URL
+// fragment of the redirect, which is never sent to a server); every API call
+// needs both, so the cookie alone, which browsers also send to other ports
+// of the same host, is not enough. The Host header must name the server
+// (DNS rebinding); state-changing requests must also be same-origin JSON. Third-party text is only
 // ever returned as JSON and rendered as text by the page.
 package console
 
@@ -41,7 +43,7 @@ var assets embed.FS
 // Cookie and header names.
 const (
 	sessionCookie = "gha_session"
-	csrfHeader    = "X-GHA-CSRF"
+	keyHeader     = "X-GHA-Key"
 	maxSessions   = 32
 	maxBody       = 1 << 20
 )
@@ -78,7 +80,7 @@ type Options struct {
 }
 
 type session struct {
-	csrf    string
+	key     string
 	created time.Time
 }
 
@@ -228,14 +230,17 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid token; open the URL printed by `gh assistant serve`", http.StatusUnauthorized)
 			return
 		}
-		id, err := s.newSession()
+		id, key, err := s.newSession()
 		if err != nil {
 			http.Error(w, "could not create a session", http.StatusInternalServerError)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		// The key travels in the fragment: the browser keeps it for the page
+		// and never sends it to any server, so it stays with this origin.
+		w.Header().Set("Location", "/#key="+key)
+		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
 	data, err := assets.ReadFile("assets/index.html")
@@ -248,14 +253,14 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) newSession() (string, error) {
+func (s *Server) newSession() (string, string, error) {
 	id, err := randomHex(32)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	csrf, err := randomHex(16)
+	key, err := randomHex(24)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,8 +275,8 @@ func (s *Server) newSession() (string, error) {
 		}
 		delete(s.sessions, oldest)
 	}
-	s.sessions[id] = session{csrf: csrf, created: s.opt.Now()}
-	return id, nil
+	s.sessions[id] = session{key: key, created: s.opt.Now()}
+	return id, key, nil
 }
 
 // cookieName includes the port: cookies are scoped to the host, not the
@@ -319,15 +324,20 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, errors.New("no session: open the URL printed by `gh assistant serve`"))
 		return
 	}
+	keyOK := equal(r.Header.Get(keyHeader), sess.key)
 	switch r.Method {
 	case http.MethodGet:
+		if !keyOK {
+			writeError(w, http.StatusUnauthorized, fmt.Errorf("missing or wrong %s header: open the URL printed by `gh assistant serve`", keyHeader))
+			return
+		}
 	case http.MethodPost:
 		if !sameOrigin(r) {
 			writeError(w, http.StatusForbidden, errors.New("cross-origin request refused"))
 			return
 		}
-		if h := r.Header.Get(csrfHeader); h == "" || !equal(h, sess.csrf) {
-			writeError(w, http.StatusForbidden, fmt.Errorf("missing or wrong %s header", csrfHeader))
+		if !keyOK {
+			writeError(w, http.StatusForbidden, fmt.Errorf("missing or wrong %s header", keyHeader))
 			return
 		}
 		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {

@@ -85,7 +85,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, sess session) {
 	var err error
 	switch {
 	case get && p == "/session":
-		writeJSON(w, http.StatusOK, map[string]any{"csrf": sess.csrf, "version": s.opt.Version, "config": s.short(s.opt.ConfigPath), "home": s.short(s.opt.Home)})
+		writeJSON(w, http.StatusOK, map[string]any{"version": s.opt.Version, "config": s.short(s.opt.ConfigPath), "home": s.short(s.opt.Home)})
 	case get && p == "/overview":
 		err = s.overview(w)
 	case get && p == "/inbox":

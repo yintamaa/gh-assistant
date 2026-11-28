@@ -74,10 +74,21 @@ function profileList(data) {
 function profileDetail(data, p, reload) {
   const paths = h('textarea', { rows: '3', class: 'short', value: (p.scan.paths || []).join('\n'), 'aria-label': 'Scan paths' });
   const keywords = h('textarea', { rows: '3', class: 'short', value: (p.scan.keywords || []).join('\n'), 'aria-label': 'Scan keywords' });
-  const verify = h('textarea', { rows: '3', class: 'short', value: (p.verify || []).join('\n'), 'aria-label': 'Verify commands', readOnly: !data.verifyEditable });
+  // One command per line; a command that itself spans lines cannot be
+  // edited that way, so the list is then left to the config file.
+  const multiLine = (p.verify || []).some((c) => c.includes('\n'));
+  const verifyEditable = data.verifyEditable && !multiLine;
+  const verify = h('textarea', { rows: '3', class: 'short', value: (p.verify || []).join('\n'), 'aria-label': 'Verify commands', readOnly: !verifyEditable });
   const tmpl = h('textarea', { rows: '3', class: 'short', value: p.claim.template || '', 'aria-label': 'Claim template' });
+  // Only fields that changed are sent, so saving one never rewrites another.
+  const changed = (el, orig) => el.value !== orig;
+  const orig = { paths: paths.value, keywords: keywords.value, verify: verify.value, tmpl: tmpl.value };
   const submit = () => save('profile', () => api.post(`/profiles/${encodeURIComponent(p.id)}`, {
-    version: data.version, scanPaths: lines(paths.value), scanKeywords: lines(keywords.value), verify: data.verifyEditable ? lines(verify.value) : undefined, claimTemplate: tmpl.value,
+    version: data.version,
+    scanPaths: changed(paths, orig.paths) ? lines(paths.value) : undefined,
+    scanKeywords: changed(keywords, orig.keywords) ? lines(keywords.value) : undefined,
+    verify: verifyEditable && changed(verify, orig.verify) ? lines(verify.value) : undefined,
+    claimTemplate: changed(tmpl, orig.tmpl) ? tmpl.value : undefined,
   }), reload);
   return panel(p.id, p.upstream,
     h('div', { class: 'body stack' },
@@ -95,7 +106,9 @@ function profileDetail(data, p, reload) {
       h('div', { class: 'form-grid' },
         h('label', { class: 'field' }, h('span', null, 'Scan paths, one per line'), paths),
         h('label', { class: 'field' }, h('span', null, 'Scan keywords, one per line'), keywords),
-        h('label', { class: 'field wide' }, h('span', null, data.verifyEditable ? 'Verify commands, one per line' : 'Verify commands (edit them in the config file while the console accepts remote connections)'), verify),
+        h('label', { class: 'field wide' }, h('span', null, verifyEditable ? 'Verify commands, one per line'
+          : multiLine ? 'Verify commands (one of them spans several lines; edit them in the config file)'
+            : 'Verify commands (edit them in the config file while the console accepts remote connections)'), verify),
         h('label', { class: 'field wide' }, h('span', null, 'Claim template (Go template: .Summary .Plan .ETA .Machine .Branch .Issue .Agent)'), tmpl)),
       flash('profile'),
       h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', disabled: ui.busy, on: { click: submit } }, 'Save profile'),

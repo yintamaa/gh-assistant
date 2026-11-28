@@ -26,6 +26,7 @@ let session = null;
 let current = null; // { route, arg, refresh, id }
 let navSeq = 0;
 let lastOK = 0;
+let failed = '';
 let timer = null;
 
 function parseHash() {
@@ -87,17 +88,20 @@ function paintChrome() {
     else if (w.found && w.status) words = `watch stopped ${ago(w.status.stoppedAt || w.status.heartbeatAt)}`;
     clear(ui.watch, h('a', { href: '#/watch', class: 'muted' }, dot, words));
   }
-  ui.fresh.textContent = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
+  const when = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
+  ui.fresh.textContent = failed ? `${failed}${when ? ' · last ' + when : ''}` : when;
+  ui.fresh.className = failed ? 'stale' : '';
 }
 
 async function tick(force) {
   try {
     overview = await api.get('/overview');
-    lastOK = Date.now();
     if (current && (current.route.live || force) && current.refresh) await current.refresh(overview);
+    lastOK = Date.now();
+    failed = '';
   } catch (err) {
     if (err.status === 401) return showLogin();
-    ui.fresh.textContent = 'cannot reach gh-assistant serve';
+    failed = err.status ? `refresh failed: ${err.message}` : 'cannot reach gh-assistant serve';
   }
   paintChrome();
 }
@@ -143,6 +147,7 @@ function showLogin() {
 }
 
 async function start() {
+  api.takeKey();
   try {
     session = await api.session();
   } catch (err) {

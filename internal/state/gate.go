@@ -26,6 +26,10 @@ type Gate struct {
 	Title   string `json:"title,omitempty"`
 	Body    string `json:"body,omitempty"`
 	Summary string `json:"summary"`
+	// Context records what the text was prepared against (repository,
+	// default branch, fork remote); a gate whose context changed is
+	// prepared again, so an old approval cannot release a different write.
+	Context string `json:"context,omitempty"`
 	// Intent and Keys belong to a drafted babysit reply: the intent ID it is
 	// posted under and the review comments it answers.
 	Intent     string    `json:"intent,omitempty"`
@@ -47,7 +51,7 @@ func (g Gate) Editable() bool {
 // approved by mistake.
 func (g Gate) Token() string {
 	h := sha256.New()
-	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Intent, strings.Join(g.Keys, ","), g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
+	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Context, g.Intent, strings.Join(g.Keys, ","), g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}

@@ -149,11 +149,12 @@ Security:
   verify commands, which run as shell commands, cannot be set from the console (neither by editing a profile nor by
   saving a bind draft that has them), and only this machine's own addresses are accepted as `Host`.
 - Each start prints a new random token in the URL. Opening it exchanges the token for an `HttpOnly`,
-  `SameSite=Strict` session cookie and removes it from the address bar; every API call needs that session. Browsers
-  scope cookies to the host, not the port, so other local servers you open on `127.0.0.1` receive the cookie too;
-  stop the console when you are done and do not run untrusted local services alongside it.
+  `SameSite=Strict` session cookie plus a session key that the page receives in the URL fragment (never sent to any
+  server) and keeps in its own origin's storage; the token is removed from the address bar. Every API call needs
+  both. Browsers send cookies to every port of a host, so the key is what keeps another local server that receives
+  the cookie from using the console.
 - Requests whose `Host` header is not the server's own address are refused (DNS rebinding). Changes must be
-  same-origin `POST`s with a JSON body and the session's CSRF header.
+  same-origin `POST`s with a JSON body, and every request carries the session key.
 - No endpoint runs a command you pass it. Actions are the pipeline's own: approve, reject, resume, abandon; config
   edits go through the config parser. A `watch` that is already running keeps the config it started with; restart
   it after changing gates. Approving still records the intent, writes, reads back and stores a receipt,
@@ -245,7 +246,7 @@ Security:
   cannot push or comment behind the pipeline's back. This is not a full sandbox: verify commands run the
   repository's own test scripts with your user's file access, as when you run them by hand.
 - **Web console.** `serve` binds to loopback, needs the per-start token and a session cookie, checks `Host`, `Origin`
-  and a CSRF header, and only offers the pipeline's own actions (see [Web console](#web-console)).
+  and the session key, and only offers the pipeline's own actions (see [Web console](#web-console)).
 - **One process per job.** `run`, `babysit`, `abandon`, `watch` and the console take an exclusive per-job lock and reload the job
   file under it, so two processes never act on the same job.
 

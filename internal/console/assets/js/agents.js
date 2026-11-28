@@ -5,7 +5,7 @@ import { ago } from './fmt.js';
 
 // drafts holds only the roles the user changed, with the config version
 // they started from; a save sends exactly those roles with that version.
-const ui = { flash: null, warnings: null, drafts: null, base: null };
+const ui = { flash: null, warnings: null, warned: null, drafts: null, base: null };
 
 function panel(title, meta, ...body) {
   return h('section', { class: 'panel' }, h('header', null, h('h2', null, title), meta ? h('span', { class: 'meta' }, meta) : null), ...body);
@@ -31,7 +31,7 @@ function pools(rep, reload, draw) {
   const rows = rep.roles.map((r) => {
     const value = r.role in ui.drafts ? ui.drafts[r.role] : rep.pools[r.role] || '';
     const input = h('input', { type: 'text', value, class: 'mono', 'aria-label': `${r.role} pool`, placeholder: 'provider:model@effort, …',
-      on: { input: (e) => { ui.drafts[r.role] = e.target.value; ui.warnings = null; } } });
+      on: { input: (e) => { ui.drafts[r.role] = e.target.value; ui.warned = null; } } });
     return h('div', { class: 'pool-row' },
       h('div', { class: 'role' }, r.role),
       h('div', { class: 'stack' },
@@ -49,12 +49,17 @@ function pools(rep, reload, draw) {
         ui.flash = { text: 'Nothing changed.' };
         return draw();
       }
-      const res = await api.post('/agents/pools', { version: ui.base, pools: ui.drafts, acceptWarnings: Boolean(accept) });
+      // Warnings are accepted only for the exact pools they were shown for.
+      const checked = JSON.stringify(ui.drafts);
+      const res = await api.post('/agents/pools', { version: ui.base, pools: ui.drafts, acceptWarnings: Boolean(accept) && ui.warned === checked });
       ui.flash = { text: res.warnings && res.warnings.length ? 'Saved with warnings.' : 'Saved to the config file.' };
       ui.warnings = null;
       ui.drafts = null;
     } catch (err) {
-      if (err.status === 409 && err.body.warnings) ui.warnings = err.body.warnings;
+      if (err.status === 409 && err.body.warnings) {
+        ui.warnings = err.body.warnings;
+        ui.warned = JSON.stringify(ui.drafts);
+      }
       else if (err.status === 409) ui.flash = { kind: 'error', text: 'The config file changed since you started editing. Reset to load the current pools, then make your change again.' };
       else ui.flash = { kind: 'error', text: err.message };
     }

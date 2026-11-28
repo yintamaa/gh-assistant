@@ -96,12 +96,17 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	srv.Listening(ln.Addr())
 	shown := ln.Addr().String()
-	if lh, lp, err := net.SplitHostPort(shown); err == nil {
-		if ip := net.ParseIP(lh); ip != nil && ip.IsUnspecified() {
+	if _, lp, err := net.SplitHostPort(shown); err == nil {
+		switch ip := net.ParseIP(host); {
+		case host == "" || (ip != nil && ip.IsUnspecified()):
 			// Listening on every interface: this machine reaches it on
 			// loopback; other machines use one of its addresses.
 			shown = net.JoinHostPort("127.0.0.1", lp)
 			fmt.Fprintf(a.stdout, "reachable from other machines at port %s on: %s\n", lp, strings.Join(allowed, ", "))
+		case ip == nil:
+			// A host name: keep it (the Host check expects it), with the
+			// port actually bound.
+			shown = net.JoinHostPort(host, lp)
 		}
 	}
 	url := fmt.Sprintf("http://%s/?token=%s", shown, srv.Token())

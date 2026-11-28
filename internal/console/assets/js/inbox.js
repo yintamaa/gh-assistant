@@ -172,6 +172,8 @@ function stoppedDetail(j, redraw) {
 }
 
 export async function renderInbox(root, ctx) {
+  // Edits left on an earlier visit belong to a page that is gone.
+  state.editing = state.rejecting = state.abandoning = state.message = null;
   let data = await api.get('/inbox');
   let selected = ctx.arg;
   const select = (id) => {

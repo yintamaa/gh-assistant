@@ -16,8 +16,8 @@ All notable changes to this project are documented here. The format follows
   (CLIs, live catalogs, role pools) and Watch (heartbeat, last scan, skip reasons). Standard library and embedded
   assets only; works offline.
 - Console security: loopback only unless `--addr` and `--allow-remote` are both given; a random token per start
-  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie; `Host` checked against DNS rebinding; `POST`s must be
-  same-origin JSON with a CSRF header; third-party text is rendered as text under a strict Content-Security-Policy.
+  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie and a session key held only by the page; `Host`
+  checked against DNS rebinding; `POST`s must be same-origin JSON; third-party text is rendered as text under a strict Content-Security-Policy.
   Actions use the pipeline's own functions and per-job locks, so the guarded writer stays the only way to GitHub.
 - `watch` keeps a heartbeat, its last scan and babysit pass, the candidates of the last scan and recent errors in
   `watch.json`.

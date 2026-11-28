@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
@@ -217,5 +218,56 @@ func TestEditedPRDescriptionKeepsTheIssueReference(t *testing.T) {
 	}
 	if err := CheckApproval(job, Approval{Stage: "submit", Token: tok, Body: strp("Other text.\n\nCloses #1")}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGatePreparedAgainWhenItsTargetChanges(t *testing.T) {
+	e := newEnv(t, `, "gates": {"claim": "auto", "submit": "confirm"}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	// The profile's default branch changes after the text was shown.
+	cfg := *e.cfg
+	cfg.Profiles = map[string]profiles.Profile{}
+	for id, p := range e.cfg.Profiles {
+		cfg.Profiles[id] = p
+	}
+	p := cfg.Profiles["demo"]
+	p.DefaultBranch = "release"
+	cfg.Profiles["demo"] = p
+	e.eng.Cfg = &cfg
+	err := e.eng.Approve(context.Background(), job, Approval{Stage: "submit", Token: g.Token()})
+	if !errors.Is(err, ErrGateChanged) || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("err=%v prs=%d", err, len(e.readWorld().PRs))
+	}
+	job = e.reload(job)
+	if ng := waitingGate(t, job, "submit"); ng.Token() == g.Token() || !strings.Contains(ng.Summary, "origin/release") {
+		t.Fatalf("gate not prepared again: %+v", ng)
+	}
+}
+
+func TestClaimWithUnknownOutcomeIsNotEditable(t *testing.T) {
+	e := newEnv(t, `, "gates": {"claim": "confirm"}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	waitingGate(t, job, "claim")
+	// An earlier attempt recorded the intent and crashed.
+	job.AddIntent(state.Intent{ID: "claim", Kind: "issue-comment", Target: "example/demo#1", CreatedAt: time.Now()})
+	job.Gate = nil
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.eng.Resume(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if g := waitingGate(t, job, "claim"); g.Editable() || !strings.Contains(g.Summary, "read back first") {
+		t.Fatalf("gate %+v", g)
 	}
 }

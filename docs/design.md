@@ -214,9 +214,11 @@ config parser and writes it atomically.
   text replaces the gate's text before the stage runs; it must be non-empty, bounded, keep a PR's closing reference
   and may not contain a `gh-assistant` marker, so it cannot confuse read-back.
 - **Access.** Loopback only unless `--addr` and `--allow-remote` are both given. A random token per start is
-  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie, which every API call needs. The `Host` header must
+  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie and a session key delivered in the redirect's URL
+  fragment, which the page keeps in its origin's storage and sends as `X-GHA-Key`; every API call needs both, so a
+  cookie that the browser also sends to another port on the same host is not enough. The `Host` header must
   name the server (DNS rebinding). `POST`s must be same-origin (`Origin`, or `Sec-Fetch-Site`), JSON, and carry the
-  session's CSRF header; other methods are refused. The cookie name carries the port, so two consoles do not
+  session key; other methods are refused. The cookie name carries the port, so two consoles do not
   replace each other's session (cookies are scoped to the host, not the port). With `--allow-remote`, only this
   machine's addresses are accepted as `Host`, and verify commands cannot be set from the console (profile edits or
   bind drafts that carry them); plain HTTP is not encrypted, so an SSH tunnel to a loopback listener is the

@@ -397,15 +397,28 @@ func (e *Engine) confirmGate(job *state.Job, stage string) bool {
 // prepared earlier for the same stage is kept, with any edits made to it.
 func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) error {
 	job := jc.job
-	if g := job.Gate; g != nil && g.Stage == stage {
+	context := strings.Join([]string{job.Upstream, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.Fork, job.Branch}, "|")
+	if g := job.Gate; g != nil && g.Stage == stage && (g.Context == context || g.Kind == state.GatePRComment) {
 		return nil
 	}
-	g := &state.Gate{Stage: stage, Kind: state.GateStage, Summary: "run stage " + stage, PreparedAt: e.now()}
+	g := &state.Gate{Stage: stage, Kind: state.GateStage, Summary: "run stage " + stage, Context: context, PreparedAt: e.now()}
 	switch stage {
 	case "claim":
-		text, err := e.claimText(jc)
-		if err != nil {
-			return block("render claim: %v", err)
+		text := job.ClaimText
+		if text == "" {
+			rendered, err := e.claimText(jc)
+			if err != nil {
+				return block("render claim: %v", err)
+			}
+			text = rendered
+		}
+		if in := job.Intent("claim"); in != nil && in.State == state.IntentPending {
+			// An earlier attempt may already have posted the claim: it is
+			// read back first and posted only if missing, so its text cannot
+			// be edited any more.
+			g.Target, g.Body = fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
+			g.Summary = fmt.Sprintf("finish posting the claim comment on %s#%d (an earlier attempt's outcome is unknown; it is read back first and posted only if missing):", job.Upstream, job.Issue)
+			break
 		}
 		g.Kind, g.Target, g.Body = state.GateIssueComment, fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
 		g.Summary = fmt.Sprintf("post this claim comment on %s#%d:", job.Upstream, job.Issue)

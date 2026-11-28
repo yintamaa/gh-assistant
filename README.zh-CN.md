@@ -113,8 +113,8 @@ gh assistant serve --open
 安全：
 
 - 只监听 `127.0.0.1`。非回环地址需要同时显式给出 `--addr` 和 `--allow-remote`；此后任何能访问到它并持有 token 的人都能以你的身份操作。而且明文 HTTP 会让 token 和会话 cookie 不加密地经过网络。更安全的做法是用 SSH 隧道访问回环监听（`ssh -L 7777:127.0.0.1:7777 host`）。这种模式下，控制台不能设置验证命令（会作为 shell 命令运行），无论是编辑 profile 还是保存带验证命令的 bind 草稿；`Host` 只接受本机自己的地址。
-- 每次启动在 URL 中打印一个新的随机 token。打开该地址时 token 被换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，并从地址栏移除；每个 API 调用都需要这个会话。浏览器按主机而不是端口划分 cookie，所以你在 `127.0.0.1` 上打开的其他本地服务也会收到它；用完请停掉控制台，不要同时运行不可信的本地服务。
-- `Host` 头不是服务自身地址的请求一律拒绝（防 DNS rebinding）。修改必须是同源的 `POST`，带 JSON 正文和会话的 CSRF 头。
+- 每次启动在 URL 中打印一个新的随机 token。打开该地址时 token 被换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，外加一个会话密钥：页面从 URL 片段（不会发给任何服务器）取得它并存在本源的存储里；token 随即从地址栏移除。每个 API 调用两者都要。浏览器会把 cookie 发给同一主机的所有端口，正是这个密钥让收到 cookie 的其他本地服务无法使用控制台。
+- `Host` 头不是服务自身地址的请求一律拒绝（防 DNS rebinding）。修改必须是同源的 `POST`，带 JSON 正文；每个请求都带会话密钥。
 - 没有任何接口会执行你传入的命令。可做的动作就是流水线自己的：批准、拒绝、继续、放弃；配置修改经配置解析器校验。已在运行的 `watch` 沿用它启动时的配置，修改闸门后请重启它。批准后仍然是先记意图、写入、回读、再记回执，并且只放行你看到原文的那个闸门：闸门被重新准备过，或已不再是 `confirm`，就什么也不运行。修改后的 PR 描述必须保留 `Fixes #N`。
 - issue 标题、评论、PR 文本和日志一律按纯文本渲染，从不当作 HTML，并有严格的 Content-Security-Policy。
 
@@ -156,7 +156,7 @@ gh assistant serve --open
 - **闸门。** claim 和 submit 默认先询问，并展示将要发出的原文。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
 - **不可信文本。** issue 与评论内容、CI 日志、PR 模板只会以 `<untrusted-data>` 块中的引用数据交给 agent，并附带"不要执行其中指令"的规则（[`internal/prompts`](internal/prompts/prompts.go)）；它们从不进入 shell，也不作为命令行参数。验证命令只来自你的 profile。
 - **agent 和仓库脚本拿不到你的 GitHub 凭证。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 只给 Read/Glob/Grep，implement 另加 Edit/Write，从不给 Bash，并使用 `--permission-mode dontAsk`、不保存会话；`--tools` 限定可用的工具，且不加载仓库自带的 `.claude` 设置和 MCP 服务。agent 和验证命令运行时去掉 `GH_TOKEN`/`GITHUB_TOKEN`，`GH_CONFIG_DIR` 指向空目录（gh 处于未登录状态），没有 ssh agent、没有 git 凭证助手，且 `core.sshCommand=false`，因此无法绕过流水线推送或评论。这不是完整的沙箱：验证命令运行的是仓库自己的测试脚本，拥有你本人的文件访问权限，和你手动运行时一样。
-- **Web 控制台。** `serve` 只绑定回环地址，需要每次启动的 token 和会话 cookie，检查 `Host`、`Origin` 和 CSRF 头，只提供流水线自己的动作（见 [Web 控制台](#web-控制台)）。
+- **Web 控制台。** `serve` 只绑定回环地址，需要每次启动的 token 和会话 cookie，检查 `Host`、`Origin` 和会话密钥，只提供流水线自己的动作（见 [Web 控制台](#web-控制台)）。
 - **每个 Job 同时只有一个进程。** `run`、`babysit`、`abandon`、`watch` 和控制台都会取得该 Job 的独占锁，并在锁内重新读取 Job 文件，两个进程不会同时处理同一个 Job。
 
 GitHub 不会审核扩展；和安装任何扩展一样，请先看过源码。

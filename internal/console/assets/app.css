@@ -417,3 +417,4 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
   .actions .hint { margin-left: 0; width: 100%; }
 }
 .login { margin: 18vh auto 0; max-width: 520px; }
+.topbar .stale { color: var(--block); }

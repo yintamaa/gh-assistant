@@ -278,6 +278,9 @@ func (e *Engine) claim(ctx context.Context, jc *jobCtx) error {
 	text := ""
 	if g := job.Gate; g != nil && g.Stage == "claim" && g.Kind == state.GateIssueComment {
 		text = g.Body
+	} else if job.ClaimText != "" && job.Intent("claim") != nil {
+		// A retry posts what the earlier attempt recorded.
+		text = job.ClaimText
 	} else {
 		rendered, err := e.claimText(jc)
 		if err != nil {
