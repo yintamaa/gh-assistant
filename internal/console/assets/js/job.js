@@ -45,14 +45,15 @@ function findings(d) {
 function ledger(d) {
   if (!d.ledger.length) return panel('Write ledger', 'every GitHub write: intent, write, read-back, receipt', h('div', { class: 'body muted' }, 'Nothing has been written to GitHub for this job.'));
   return panel('Write ledger', 'intent recorded → written → read back → receipt', h('div', { class: 'table-wrap' }, h('table', { class: 'data ledger' },
-    h('thead', null, h('tr', null, h('th', null, 'Write'), h('th', null, 'Target'), h('th', null, 'Read-back'), h('th', null, 'Receipt'), h('th', null, 'Intent'), h('th', null, 'Confirmed'))),
+    h('thead', null, h('tr', null, h('th', null, 'Write'), h('th', null, 'Target'), h('th', null, 'Read-back'), h('th', null, 'Receipt'), h('th', null, 'Intent → confirmed'))),
     h('tbody', null, d.ledger.map((w) => h('tr', null,
       h('td', { class: 'kind' }, h('div', null, w.kind), h('div', { class: 'mono faint' }, w.id)),
       h('td', { class: 'mono target' }, w.target),
       h('td', null, h('span', { class: `state-${w.state}` }, w.state === 'done' ? 'confirmed' : w.state), w.error ? h('div', { class: 'small muted' }, w.error) : null),
       h('td', { class: 'receipt' }, w.receiptURL ? h('a', { href: w.receiptURL, class: 'mono', title: w.receipt }, receiptText(w.receiptURL, d.upstream)) : h('span', { class: 'mono' }, w.receipt || '')),
-      h('td', { class: 'nowrap', title: stamp(w.createdAt) }, clock(w.createdAt)),
-      h('td', { class: 'nowrap', title: stamp(w.doneAt) }, isTime(w.doneAt) ? clock(w.doneAt) : '')))))));
+      h('td', { class: 'nowrap' },
+        h('div', { title: stamp(w.createdAt) }, clock(w.createdAt)),
+        h('div', { class: 'faint', title: stamp(w.doneAt) }, isTime(w.doneAt) ? clock(w.doneAt) : 'not yet'))))))));
 }
 
 async function loadLog(d, name, redraw) {

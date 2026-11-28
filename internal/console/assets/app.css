@@ -324,7 +324,7 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 
 .ledger td .mono { overflow-wrap: anywhere; }
 .ledger td.kind, .ledger td.receipt { white-space: nowrap; }
-.ledger td.target { min-width: 140px; }
+.ledger td.target { min-width: 120px; }
 .state-done { color: var(--ok); font-weight: 600; }
 .state-pending { color: var(--wait); font-weight: 600; }
 .state-mismatch { color: var(--block); font-weight: 600; }
