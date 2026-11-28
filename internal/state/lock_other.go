@@ -35,9 +35,19 @@ func (s Store) lockFile(id string) (func(), error) {
 		return nil, err
 	}
 	path := filepath.Join(s.jobsDir(), "."+id+".lock")
+	unlock, err := LockPath(path)
+	if errors.Is(err, ErrLocked) {
+		return nil, fmt.Errorf("%s: %w (remove %s if no process is running)", id, ErrLocked, path)
+	}
+	return unlock, err
+}
+
+// LockPath takes an exclusive lock by creating the file at path; it returns
+// ErrLocked if the file exists.
+func LockPath(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("%s: %w (remove %s if no process is running)", id, ErrLocked, path)
+		return nil, ErrLocked
 	}
 	if err != nil {
 		return nil, err

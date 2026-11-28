@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/prompts"
 	"github.com/yintamaa/gh-assistant/internal/state"
@@ -25,6 +26,10 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	if err != nil {
 		return err
 	}
+	if job.Babysit == nil {
+		job.Babysit = &state.BabysitState{}
+	}
+	job.Babysit.PR = &state.PRSummary{State: st.State, Mergeable: st.Mergeable, ReviewDecision: st.ReviewDecision, CheckedAt: e.now()}
 	switch st.State {
 	case "MERGED":
 		job.Outcome = "merged"
@@ -38,6 +43,12 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	// A PR retargeted at another branch is not what the profile describes.
 	if st.BaseRefName != "" && st.BaseRefName != jc.prof.DefaultBranch {
 		return block("the PR now targets %s instead of %s; update the profile or handle it by hand", st.BaseRefName, jc.prof.DefaultBranch)
+	}
+	if g := job.Gate; g != nil && g.Stage == "babysit" && g.Kind == state.GatePRComment && g.Approved {
+		// Only the reply was approved, not a whole pass: post it and stop.
+		// Anything else (conflicts, checks, new comments) waits for the next
+		// pass and its own approval.
+		return e.postApprovedReply(ctx, jc)
 	}
 	// Only now, with the PR still open, is the worktree needed.
 	if err := e.requireWorktree(ctx, jc); err != nil {
@@ -162,6 +173,39 @@ func (e *Engine) finishPending(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
+// postApprovedReply posts a drafted babysit reply once its gate has been
+// approved, and marks the comments it answers as handled.
+func (e *Engine) postApprovedReply(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	g := job.Gate
+	if g == nil || g.Stage != "babysit" || g.Kind != state.GatePRComment || !g.Approved {
+		return nil
+	}
+	if _, err := e.comment(ctx, jc, g.Intent, job.PR, g.Body, true); err != nil {
+		return err
+	}
+	for _, k := range g.Keys {
+		job.MarkHandled(k)
+	}
+	job.Gate = nil
+	return e.save(job)
+}
+
+// summarizeChecks counts check runs and commit statuses by outcome.
+func summarizeChecks(sum *state.PRSummary, runs []ghx.CheckRun) {
+	sum.ChecksPassed, sum.ChecksFailed, sum.ChecksPending, sum.ChecksRead = 0, 0, 0, true
+	for _, r := range runs {
+		switch {
+		case r.Status != "completed":
+			sum.ChecksPending++
+		case r.Conclusion == "success" || r.Conclusion == "neutral" || r.Conclusion == "skipped":
+			sum.ChecksPassed++
+		default:
+			sum.ChecksFailed++
+		}
+	}
+}
+
 // ensureReviewed reviews HEAD unless it is already the reviewed commit; an
 // agent change made during babysit is never pushed unreviewed, including
 // after a run that stopped at a failed review.
@@ -225,6 +269,9 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 	runs, err := allChecks(ctx, jc, head)
 	if err != nil {
 		return err
+	}
+	if job.Babysit != nil && job.Babysit.PR != nil {
+		summarizeChecks(job.Babysit.PR, runs)
 	}
 	var failing []ghx.CheckRun
 	for _, r := range runs {
@@ -369,10 +416,26 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 	switch ans.Action {
 	case "none":
 	case "reply":
-		if strings.TrimSpace(ans.Reply) != "" {
-			if _, err := e.comment(ctx, jc, replyID, job.PR, ans.Reply, true); err != nil {
-				return err
+		if strings.TrimSpace(ans.Reply) == "" {
+			break
+		}
+		if e.Cfg.GateFor("babysit") == config.GateConfirm {
+			// The reply speaks for you: with a confirm gate it is shown
+			// first, and posted as approved (or edited) by a later pass.
+			keys := make([]string, len(in))
+			for i, c := range in {
+				keys[i] = c.key
 			}
+			job.Gate = &state.Gate{Stage: "babysit", Kind: state.GatePRComment, Target: fmt.Sprintf("%s#%d", job.Upstream, job.PR),
+				Summary: fmt.Sprintf("post this reply on PR #%d (it answers %d new comment(s)):", job.PR, len(in)),
+				Body:    ans.Reply, Intent: replyID, Keys: keys, PreparedAt: e.now()}
+			if !e.confirmGate(job, "babysit") {
+				return wait("%sbabysit reply (re-run with --yes to approve)", confirmPrefix)
+			}
+			return e.postApprovedReply(ctx, jc)
+		}
+		if _, err := e.comment(ctx, jc, replyID, job.PR, ans.Reply, true); err != nil {
+			return err
 		}
 	case "fix":
 		keys := make([]string, len(in))

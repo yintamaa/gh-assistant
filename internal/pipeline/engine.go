@@ -56,6 +56,17 @@ type Engine struct {
 	// Timeouts for agent calls and verify commands.
 	AgentTimeout  time.Duration
 	VerifyTimeout time.Duration
+
+	// approving and approvingToken name the gate Approve was asked to
+	// approve: the run does nothing unless the job, freshly loaded under its
+	// lock, is still waiting at exactly that gate, and that stage is still
+	// behind a confirm gate when the run reaches it.
+	approving      string
+	approvingToken string
+	// scheduled marks a run started by watch from its own list of jobs: a
+	// job that was stopped for a person meanwhile (rejected in the console,
+	// say) is left alone instead of being resumed.
+	scheduled bool
 }
 
 // blockError stops the job for a human.
@@ -178,6 +189,16 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		return err
 	}
 	defer unlock()
+	if e.scheduled && job.Status == state.StatusBlocked {
+		return nil
+	}
+	if e.approving != "" {
+		// Checked before anything changes: a gate rejected, approved or
+		// prepared again by someone else since it was shown is left alone.
+		if g := PendingGate(job); g == nil || g.Stage != e.approving || g.Token() != e.approvingToken {
+			return ErrGateChanged
+		}
+	}
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err
@@ -199,12 +220,21 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 	}
 	for !job.Terminal() {
 		stage := job.Stage
-		if err := e.maintainClaim(ctx, jc); err != nil {
-			return e.settle(job, stage, err)
-		}
 		gate := e.Cfg.GateFor(stage)
 		if stage == "claim" && jc.prof.Claim.Mode == profiles.ClaimNone {
 			gate = config.GateAuto // nothing will be posted
+		}
+		if e.approving != "" {
+			// An approval only ever releases the gate it names. If the job
+			// moved on, or the gate is no longer confirm (the config changed
+			// after the text was shown), nothing runs at all.
+			if stage != e.approving || gate != config.GateConfirm {
+				return ErrGateChanged
+			}
+			e.approving = ""
+		}
+		if err := e.maintainClaim(ctx, jc); err != nil {
+			return e.settle(job, stage, err)
 		}
 		switch gate {
 		case config.GateOff:
@@ -221,14 +251,27 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 			}
 			return e.settle(job, stage, wait("stage %s is turned off in gates", stage))
 		case config.GateConfirm:
-			if e.Confirm == nil || !e.Confirm(job, stage, e.summary(jc, stage)) {
-				return e.settle(job, stage, wait("waiting for confirmation of %s (re-run with --yes to approve)", stage))
+			// The gate's text is prepared and saved before anyone is asked,
+			// so what is approved (on a terminal, with --yes or in the
+			// console) is exactly what the stage writes.
+			if err := e.prepareGate(ctx, jc, stage); err != nil {
+				return e.settle(job, stage, err)
+			}
+			if err := e.save(job); err != nil {
+				return err
+			}
+			if !e.confirmGate(job, stage) {
+				return e.settle(job, stage, wait("%s%s (re-run with --yes to approve)", confirmPrefix, stage))
 			}
 		}
 		e.printf("%s: %s", job.ID, stage)
 		err := e.runStage(ctx, jc, stage)
 		if err != nil {
 			return e.settle(job, stage, err)
+		}
+		if job.Gate != nil && job.Gate.Stage == stage {
+			// The stage ran: its gate text was used (or is out of date).
+			job.Gate = nil
 		}
 		if err := e.save(job); err != nil {
 			return err
@@ -332,23 +375,103 @@ func (e *Engine) requireWorktree(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
-// summary describes what a confirm gate is approving.
-func (e *Engine) summary(jc *jobCtx, stage string) string {
+// confirmPrefix starts the reason of a job waiting at a confirm gate.
+const confirmPrefix = "waiting for confirmation of "
+
+// PendingGate returns the confirm gate job is waiting at, or nil. A job
+// waiting for another reason (a claim limit, a gate turned off) has none.
+func PendingGate(job *state.Job) *state.Gate {
+	if job.Status != state.StatusWaiting || job.Gate == nil || job.Gate.Stage != job.Stage || !strings.HasPrefix(job.Reason, confirmPrefix) {
+		return nil
+	}
+	return job.Gate
+}
+
+// confirmGate asks Confirm about job.Gate and records the answer on it.
+func (e *Engine) confirmGate(job *state.Job, stage string) bool {
+	job.Gate.Approved = false
+	if e.Confirm == nil || !e.Confirm(job, stage, job.Gate.Describe()) {
+		return false
+	}
+	if job.Gate != nil {
+		job.Gate.Approved = true
+	}
+	return true
+}
+
+// prepareGate records what a confirm gate approves: the claim comment, the
+// pull request title and body, or a description of the stage. A gate
+// prepared earlier for the same stage is kept, with any edits made to it.
+func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) error {
 	job := jc.job
+	// What the text is prepared against: where it goes and how the branch
+	// gets there. A change to any of it prepares the gate again.
+	context := strings.Join([]string{job.Upstream, job.Branch, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.ForkURL(e.Identity.Login),
+		jc.prof.Update, fmt.Sprint(jc.prof.ForcePush)}, "|")
+	if g := job.Gate; g != nil && g.Stage == stage && (g.Context == context || g.Kind == state.GatePRComment) {
+		e.lockUnknownWrite(job, g)
+		return nil
+	}
+	g := &state.Gate{Stage: stage, Kind: state.GateStage, Summary: "run stage " + stage, Context: context, PreparedAt: e.now()}
 	switch stage {
 	case "claim":
-		text, err := e.claimText(jc)
-		if err != nil {
-			return "post a claim comment (could not render: " + err.Error() + ")"
+		var text string
+		if in := job.Intent("claim"); in != nil && in.State == state.IntentPending && job.ClaimText != "" {
+			// Retrying a write whose outcome is unknown: the text that was
+			// attempted.
+			text = job.ClaimText
+		} else {
+			rendered, err := e.claimText(jc)
+			if err != nil {
+				return block("render claim: %v", err)
+			}
+			text = rendered
 		}
-		return fmt.Sprintf("post this claim comment on %s#%d:\n\n%s", job.Upstream, job.Issue, text)
+		g.Kind, g.Target, g.Body = state.GateIssueComment, fmt.Sprintf("%s#%d", job.Upstream, job.Issue), text
+		g.Summary = fmt.Sprintf("post this claim comment on %s#%d:", job.Upstream, job.Issue)
 	case "submit":
-		return fmt.Sprintf("merge origin/%s, re-run verify, push %s to %s and open a PR on %s titled %q",
-			jc.prof.DefaultBranch, job.Branch, jc.prof.ForkRemote, job.Upstream, job.PRTitle)
+		g.Summary = fmt.Sprintf("merge origin/%s, re-run verify, push %s to %s and open a PR on %s",
+			jc.prof.DefaultBranch, job.Branch, jc.prof.ForkRemote, job.Upstream)
+		if in := job.Intent("pr-create"); job.PR == 0 && (in == nil || in.State != state.IntentDone) {
+			// The reply agent writes the description in the worktree, so it
+			// must be this job's worktree first.
+			if err := e.requireWorktree(ctx, jc); err != nil {
+				return err
+			}
+			if e.Agents != nil {
+				e.Agents.LogDir = e.logDir(job)
+			}
+			g.Kind, g.Target = state.GatePRCreate, job.Upstream
+			g.Title, g.Body = e.prText(ctx, jc)
+			g.Summary += " with this title and description:"
+		}
 	case "babysit":
-		return "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push and comment)"
+		g.Summary = "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push fixes; a plain reply is shown for approval first)"
 	}
-	return "run stage " + stage
+	e.lockUnknownWrite(job, g)
+	job.Gate = g
+	return nil
+}
+
+// lockUnknownWrite makes a gate's text read-only when the write it belongs
+// to was attempted with an unknown outcome: the write may already be on
+// GitHub, and read-back would accept it whatever the gate now says.
+func (e *Engine) lockUnknownWrite(job *state.Job, g *state.Gate) {
+	id := ""
+	switch g.Kind {
+	case state.GateIssueComment:
+		id = "claim"
+	case state.GatePRCreate:
+		id = "pr-create"
+	case state.GatePRComment:
+		id = g.Intent
+	}
+	in := job.Intent(id)
+	if id == "" || in == nil || in.State != state.IntentPending || g.Locked {
+		return
+	}
+	g.Locked = true
+	g.Summary = "finish this write; an earlier attempt's outcome is unknown, so it is read back first and posted only if missing: " + g.Summary
 }
 
 // Abandon gives up on a job: posts "Abandon:" if a claim is live, and marks

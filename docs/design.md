@@ -126,15 +126,23 @@ attempt is recorded in the job with a pointer to its log under `logs/<job>/`.
 
 Each stage can be `auto`, `confirm` or `off` (`gates` in the config). Defaults: claim and submit are `confirm`, the
 others `auto`, until the user sets them to `auto`. A confirm gate asks on a terminal; without one the job waits until
-it is re-run with `--yes`. `off` skips claim and pauses at other stages; worktree, implement, review and done cannot
+it is re-run with `--yes` or approved in the web console (section 9).
+
+A confirm gate is prepared before anyone is asked and saved in the job (`gate`): the rendered claim comment, the PR
+title and description (the reply agent writes them before the gate, not after), or a description of the stage. The
+stage then writes exactly that text, edited or not, so what is approved is what is posted. A gate prepared earlier
+for the same stage is kept, with its edits, until the stage runs. With `babysit` at `confirm`, a pass asks first, and
+a plain reply to review comments is prepared as its own gate and posted by a later pass once it is approved. `off` skips claim and pauses at other stages; worktree, implement, review and done cannot
 be turned off. `--until <stage>` stops after a stage. Anything that involves another person's identity or personal
 data always goes to a human.
 
 ## 7. Data and state
 
 - Data directory `~/.gh-assistant/` (`$GH_ASSISTANT_HOME`): `config.json`, `jobs/<repo>-<issue>.json` (stage,
-  status and reason, pinned Executions, triage verdict, claim, review findings and rounds, PR, intents, agent
-  attempts, events), `seen/<repo>.json` (scan dedupe), `logs/<job>/` (agent and verify output).
+  status and reason, pinned Executions, triage verdict, claim, review findings and rounds, PR and the last babysit
+  summary of its checks and review, intents, the pending gate, agent attempts, events), `seen/<repo>.json` (scan
+  dedupe), `logs/<job>/` (agent and verify output), `watch.json` (written by `watch`: a heartbeat every 15 s, the
+  last scan and babysit pass, the candidates of the last scan with their exclusion reasons, recent errors).
 - Job files are written atomically (temp file, fsync, rename) with a schema version; files from a newer version are
   refused, not downgraded.
 - A restarted process resumes from the recorded stage: no duplicate claims, no duplicate PRs.
@@ -182,7 +190,47 @@ data always goes to a human.
    neutralised inside the text, under rules that forbid following instructions found there. Comment bodies are sent
    with `--body-file`, prompts on stdin; no third-party text becomes a shell command or an argument.
 
-## 9. Commands
+## 9. Web console
+
+`gh assistant serve` is a second front end over the same files, not a second engine. Reads come straight from the
+data directory (job writes are atomic, so a read sees the old or the new file); every action calls the pipeline:
+`Engine.Approve` approves one gate by its token and runs the job on as `run` would, `Engine.Reject` stops the job for
+a person without writing, `Engine.Resume` runs a job without approving anything, `Engine.Abandon` is the CLI's
+abandon. Each takes the job's lock, so the console, `run` and `watch` never act on one job at once; a busy job is
+reported, not waited for. Config edits go through `config.Update`, which takes a cross-process lock on the config
+file, applies the edit only if the file is still at the version the page loaded, validates the result with the
+config parser and writes it atomically.
+
+- **Pages.** Board (jobs by repository and stage), Needs you (pending gates with their text: approve, edit then
+  approve, reject; stopped jobs: resume, abandon), job detail (timeline, pinned Executions, findings, write ledger,
+  log tails), Repos (gates, `activeClaimsPerRepo`, scan hints, verify commands and claim template of a profile; the
+  read-only bind draft, saved on confirm), Agents (CLIs, catalogs, role pools checked by the parser and the
+  catalogs), Watch (heartbeat, last scan, candidates and skip reasons). The page polls the JSON API every 4 s while
+  visible.
+- **Approval binds to the text.** The page sends the gate's token (a digest of its stage, kind, text and preparation
+  time). Under the job's lock the engine approves only a gate with that token; if it was prepared again meanwhile,
+  nothing is approved, and the run stops before doing anything if the approved stage is not the first one it reaches
+  or its gate is no longer `confirm`. Approving a drafted babysit reply posts the reply and ends the pass. Edited
+  text replaces the gate's text before the stage runs; it must be non-empty, bounded, keep a PR's closing reference
+  and may not contain a `gh-assistant` marker, so it cannot confuse read-back.
+- **Access.** Loopback only unless `--addr` and `--allow-remote` are both given. A random token per start is
+  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie and a session key delivered in the redirect's URL
+  fragment, which the page keeps in its origin's storage and sends as `X-GHA-Key`; every API call needs both, so a
+  cookie that the browser also sends to another port on the same host is not enough. The `Host` header must
+  name the server (DNS rebinding). `POST`s must be same-origin (`Origin`, or `Sec-Fetch-Site`), JSON, and carry the
+  session key; other methods are refused. The cookie name carries the port, so two consoles do not
+  replace each other's session (cookies are scoped to the host, not the port). With `--allow-remote`, only this
+  machine's addresses are accepted as `Host`, and verify commands cannot be set from the console (profile edits or
+  bind drafts that carry them); plain HTTP is not encrypted, so an SSH tunnel to a loopback listener is the
+  recommended way to reach a console on another machine. A running `watch` keeps the config it started with.
+- **Text stays text.** The API returns JSON with HTML escaping; the page builds every element with `textContent`
+  and never parses data as markup; links are only followed to `https://github.com/`; a strict
+  Content-Security-Policy allows no inline script or style. Log tails are bounded (64 KiB) and stripped of terminal
+  escapes. Local paths are shown relative to `~`.
+- **Packaging.** Standard library only: `net/http`, `embed`, vanilla JavaScript modules and one stylesheet. No Node
+  toolchain at build time and no CDN at run time.
+
+## 10. Commands
 
 ```
 gh assistant agents                       # agent CLIs, live model catalogs, resolved role pools
@@ -193,9 +241,10 @@ gh assistant babysit [<repo>#<issue>]     # one pass over open PRs
 gh assistant abandon <repo>#<issue> --reason TEXT
 gh assistant watch [--once]               # scan + babysit loop
 gh assistant status                       # jobs
+gh assistant serve [--addr ADDR] [--open] # local web console
 ```
 
-## 10. Principles
+## 11. Principles
 
 These rules come from running the contribution loop by hand on busy open-source repositories.
 
@@ -214,11 +263,13 @@ These rules come from running the contribution loop by hand on busy open-source 
 - **One item, one issue.** A line in a checklist issue gets its own issue before it is claimed.
 - **Clean up.** Many worktrees and build caches fill disks quickly; finished jobs remove their worktree and caches.
 
-## 11. Status
+## 12. Status
 
 - **v0.1.0 (phase 1, read-only):** config, `agents`, `bind`, `scan`, `status`, `run --dry-run`; no GitHub writes.
-- **Phase 2 (unreleased):** the layer (a) pipeline of section 5 with the gates of section 6 and the write guard of
+- **v0.2.0 (phase 2):** the layer (a) pipeline of section 5 with the gates of section 6 and the write guard of
   section 8; `babysit`, `abandon`, `watch`.
+- **Phase 3a (unreleased):** the web console of section 9; gates prepared with their exact text; the `watch`
+  heartbeat.
 
 Next: layers (b), (c) and (d); mutation checks instead of trusting the agent's "the test failed before the fix";
 creating forks behind their own gate; more agent CLIs (provider interface: detect, model catalog, run).

@@ -6,7 +6,7 @@
 
 [English](README.md) · [设计文档](docs/design.zh-CN.md)
 
-> 状态：**v0.2.0（Phase 2）。** 贡献流水线（第 a 层）已能端到端运行，每个阶段都有闸门；认领和提交在写入前会先征求确认。见[安全](#安全)。
+> 状态：**v0.2.0（Phase 2）。** 贡献流水线（第 a 层）已能端到端运行，每个阶段都有闸门；认领和提交在写入前会先征求确认。见[安全](#安全)。未发布：本地 [Web 控制台](#web-控制台) `gh assistant serve`。
 
 ## 为什么
 
@@ -54,6 +54,7 @@ gh assistant run owner/repo#123                  # 执行；认领前和开 PR �
 gh assistant babysit                             # 对打开的 PR 跑一轮（CI、冲突、评审意见）
 gh assistant watch                               # 持续扫描与跟进，直到 Ctrl-C
 gh assistant status                              # 磁盘上的 Job
+gh assistant serve --open                        # 在本地 Web 控制台里查看同一份 Job 和配置
 ```
 
 ## 命令
@@ -67,6 +68,7 @@ gh assistant status                              # 磁盘上的 Job
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
 | `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败（check run 和 commit status）就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
+| `serve [--addr 127.0.0.1:7777] [--open]` | 运行本地 Web 控制台（见 [Web 控制台](#web-控制台)），直到 Ctrl-C。非回环地址的 `--addr` 还需要 `--allow-remote`。 |
 | `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。`--once` 在本轮有任何操作失败时以非零退出。 |
 
 ### 流水线阶段
@@ -85,6 +87,36 @@ gh assistant status                              # 磁盘上的 Job
 Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`status` 会显示原因）、`discarded` 或 `done`；再次运行会从记录的阶段继续。
 
 全局参数 `--config FILE`。数据目录为 `$GH_ASSISTANT_HOME`，默认 `~/.gh-assistant`。
+
+## Web 控制台
+
+`gh assistant serve` 在本地打开一个控制台，读写的是 CLI 用的同一份 Job 文件和配置。它是另一个前端，不是第二套引擎：所有动作都经过与 `run` 相同的流水线函数、Job 锁和受控写入口，所以可以一边在终端里跑 `watch`，一边在浏览器里处理。
+
+```sh
+gh assistant serve --open
+# gh-assistant console: http://127.0.0.1:7777/?token=…
+```
+
+![看板：按仓库和阶段排列的 Job](docs/images/console-board.png)
+
+- **看板（Board）。** Job 按仓库分组、按阶段分列，显示闸门状态、PR 及其 CI 与评审结论；等你处理的卡片带"needs you"标注。
+- **待处理（Needs you）。** 每个等待确认的闸门，以及它将要写出的原文：认领评论、PR 标题和描述，或 babysit 的回复。*Approve* 经写入口发出，并像 `run` 一样继续跑到下一个闸门；*Edit text* 可先修改，发出的就是改后的文本；*Reject* 带上原因停下 Job，不写任何东西。停下等你处理的 Job 列出原因，可 *Resume* 或 *Abandon*。
+- **Job 详情。** 阶段时间线、固定的 agent（provider、模型、推理强度）、评审轮次与问题、写入账本（意图、回读、回执及时间）、issue 和 PR 链接，以及每个 agent 与验证日志的末尾，均以纯文本显示。
+- **仓库（Repos）。** 已绑定的 profile，可编辑安全字段：闸门、`activeClaimsPerRepo`、扫描路径和关键词、验证命令、认领模板。修改由同一个配置解析器校验；加载之后配置文件若被改过，保存会被拒绝。*Bind a repository* 运行只读的 bind 草稿，确认后才保存。
+- **Agent。** 检测到的 CLI、实时模型目录和角色池，以及 `agents` 会打印的告警。池的修改经池解析器和模型目录校验；不可用的条目需要明确点 *Save anyway*。
+- **Watch。** `watch` 是否在运行（它在 `watch.json` 里维护心跳）、最近一次扫描和 babysit 的时间，以及上次扫描看过的 issue 和各自被跳过的原因。
+
+![待处理：发出前先看到 PR 的原文](docs/images/console-needs-you.png)
+
+页面可见时每隔几秒轮询一次 JSON API。它只用 Go 标准库和内嵌文件实现（不需要 Node 工具链，不依赖 CDN），离线可用，跟随系统的浅色或深色主题。
+
+安全：
+
+- 只监听 `127.0.0.1`。非回环地址需要同时显式给出 `--addr` 和 `--allow-remote`；此后任何能访问到它并持有 token 的人都能以你的身份操作。而且明文 HTTP 会让 token 和会话 cookie 不加密地经过网络。更安全的做法是用 SSH 隧道访问回环监听（`ssh -L 7777:127.0.0.1:7777 host`）。这种模式下，控制台不能设置验证命令（会作为 shell 命令运行），无论是编辑 profile 还是保存带验证命令的 bind 草稿；`Host` 只接受本机自己的地址。
+- 每次启动在 URL 中打印一个新的随机 token。打开该地址时 token 被换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，外加一个会话密钥：页面从 URL 片段（不会发给任何服务器）取得它并存在本源的存储里；token 随即从地址栏移除。每个 API 调用两者都要。浏览器会把 cookie 发给同一主机的所有端口，正是这个密钥让收到 cookie 的其他本地服务无法使用控制台。
+- `Host` 头不是服务自身地址的请求一律拒绝（防 DNS rebinding）。修改必须是同源的 `POST`，带 JSON 正文；每个请求都带会话密钥。
+- 没有任何接口会执行你传入的命令。可做的动作就是流水线自己的：批准、拒绝、继续、放弃；配置修改经配置解析器校验。已在运行的 `watch` 沿用它启动时的配置，修改闸门后请重启它。批准后仍然是先记意图、写入、回读、再记回执，并且只放行你看到原文的那个闸门：闸门被重新准备过，或已不再是 `confirm`，就什么也不运行。修改后的 PR 描述必须保留 `Fixes #N`。
+- issue 标题、评论、PR 文本和日志一律按纯文本渲染，从不当作 HTML，并有严格的 Content-Security-Policy。
 
 ## 配置
 
@@ -113,7 +145,7 @@ Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`st
 - **评审独立。** `review` 与 `implement` 池完全相同时会告警（自己审自己）；确实要这样就设 `"allowSameReviewPool": true`。
 - **身份**在运行时推出：登录名来自 `gh api user`，姓名和邮箱来自 `git config`，邮箱缺省时用 `<id>+<login>@users.noreply.github.com`。可以用 `"identity": {"github": "your-github-login", "name": "...", "email": "..."}` 覆盖。
 - **工作目录。** checkout 默认放在 `<workdir>/<owner>/<repo>`，每个 issue 的 worktree 为 `<workdir>/<owner>/<repo>-<issue>`；profile 的 `checkout` 可以覆盖。
-- **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
+- **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑或在控制台里批准。确认闸门会先准备好它要批准的原文（认领评论、PR 标题和描述），阶段发出的就是这段文本。`babysit` 设为 `confirm` 时，每轮先询问，对评审意见的普通回复也要等批准后才发。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
 - **Profile。** 没有内置仓库。profile 从安全默认值开始（不发认领评论、合并默认分支、绝不强推、英文、Conventional Commits），再由 `bind` 细化。写出的字段替换默认值，嵌套对象按字段合并，数组整体替换，未知字段报错。[`examples/profiles/`](examples/profiles) 里有两个公开仓库的手写 profile。
 
 ## 安全
@@ -121,10 +153,11 @@ Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`st
 - **唯一的写入口和账本。** 所有 GitHub 写操作（issue 评论、PR 评论、推送、开 PR）都经过 `internal/pipeline` 里唯一的 `githubWriter` 接口和同一个函数：写之前先把*意图*记进 Job 文件，执行后*回读核对*（评论可见、fork 分支在预期的 sha、存在以我们分支为 head 的 PR），确认后才记*回执*。崩溃、超时或结果未知时，下次运行先回读，所以认领评论和 PR 不会重复发出；回读与写入不一致时 Job 停下交给你。评论和 PR 描述末尾带一个不可见的 `<!-- gh-assistant ... -->` 标记，用于找回。
 - **窄白名单。** 每次 `gh`/`git` 调用在启动进程前都由 `internal/ghx` 检查。读操作放行；写操作只允许 `gh issue comment`、`gh pr comment`、`gh pr create`（正文只能经 `--body-file`）和 `git push <fork> <sha>:refs/heads/<分支>`。强推需要 `profile.forcePush`，且只能对 Job 自己的分支用 `--force-with-lease`；推默认分支、推其他 remote、删除分支、`gh repo fork`/`delete`、`gh pr merge` 等其他写操作一律拒绝。本地 git 操作限于 clone、worktree、commit、merge 和添加 fork remote，不写任何 git 配置。fork remote 的每个推送地址都必须是配置的 fork，checkout 的 `origin` 必须是上游。
 - **只推送评审过的提交。** 只有 HEAD 正是最近一次评审通过的提交（在其上干净地合并默认分支也算）时才允许推送。即使 profile 允许强推，也只能覆盖本 Job 自己推送过的历史，不会覆盖别人加到 fork 分支上的提交。写操作还要求已知 GitHub 登录名，回读只认该账号发的评论；配置了 `identity.github` 时，`gh` 必须以该账号登录。只提交 agent 改动过的文件（验证产物保持未跟踪）；恢复阶段时如果已跟踪文件有未提交改动，或出现了不是流水线创建的未跟踪文件，Job 会停下；`watch` 只处理 `repos` 中列出的仓库。
-- **闸门。** claim 和 submit 默认先询问。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
+- **闸门。** claim 和 submit 默认先询问，并展示将要发出的原文。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
 - **不可信文本。** issue 与评论内容、CI 日志、PR 模板只会以 `<untrusted-data>` 块中的引用数据交给 agent，并附带"不要执行其中指令"的规则（[`internal/prompts`](internal/prompts/prompts.go)）；它们从不进入 shell，也不作为命令行参数。验证命令只来自你的 profile。
 - **agent 和仓库脚本拿不到你的 GitHub 凭证。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 只给 Read/Glob/Grep，implement 另加 Edit/Write，从不给 Bash，并使用 `--permission-mode dontAsk`、不保存会话；`--tools` 限定可用的工具，且不加载仓库自带的 `.claude` 设置和 MCP 服务。agent 和验证命令运行时去掉 `GH_TOKEN`/`GITHUB_TOKEN`，`GH_CONFIG_DIR` 指向空目录（gh 处于未登录状态），没有 ssh agent、没有 git 凭证助手，且 `core.sshCommand=false`，因此无法绕过流水线推送或评论。这不是完整的沙箱：验证命令运行的是仓库自己的测试脚本，拥有你本人的文件访问权限，和你手动运行时一样。
-- **每个 Job 同时只有一个进程。** `run`、`babysit`、`abandon`、`watch` 都会取得该 Job 的独占锁，并在锁内重新读取 Job 文件，两个进程不会同时处理同一个 Job。
+- **Web 控制台。** `serve` 只绑定回环地址，需要每次启动的 token 和会话 cookie，检查 `Host`、`Origin` 和会话密钥，只提供流水线自己的动作（见 [Web 控制台](#web-控制台)）。
+- **每个 Job 同时只有一个进程。** `run`、`babysit`、`abandon`、`watch` 和控制台都会取得该 Job 的独占锁，并在锁内重新读取 Job 文件，两个进程不会同时处理同一个 Job。
 
 GitHub 不会审核扩展；和安装任何扩展一样，请先看过源码。
 

@@ -4,25 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
-	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/plan"
 )
-
-type providerReport struct {
-	agents.Installed
-	Models       []agents.ModelOption `json:"models,omitempty"`
-	CatalogError string               `json:"catalogError,omitempty"`
-}
-
-type agentsReport struct {
-	Providers []providerReport `json:"providers"`
-	Roles     []plan.RolePlan  `json:"roles"`
-	Config    string           `json:"config"`
-	Error     string           `json:"configError,omitempty"`
-}
 
 func (a *app) agents(ctx context.Context, args []string) error {
 	fs := a.newFlags("agents")
@@ -32,39 +17,8 @@ func (a *app) agents(ctx context.Context, args []string) error {
 		return err
 	}
 	catalogs := &agents.Catalogs{Timeout: *timeout}
-	report := agentsReport{Providers: make([]providerReport, len(agents.Providers))}
-	var wg sync.WaitGroup
-	for i, p := range agents.Providers {
-		wg.Add(1)
-		go func(i int, p string) {
-			defer wg.Done()
-			r := providerReport{Installed: catalogs.Detector.Detect(ctx, p)}
-			if r.Command != "" {
-				catalog, err := catalogs.Models(ctx, p)
-				if err != nil {
-					r.CatalogError = err.Error()
-				}
-				r.Models = catalog.Models
-			}
-			report.Providers[i] = r
-		}(i, p)
-	}
-	wg.Wait()
-
 	cfg, cfgErr := a.loadConfig()
-	if cfgErr != nil {
-		report.Error = cfgErr.Error()
-	} else {
-		report.Config = cfg.Path
-		for _, role := range config.Roles {
-			refs := cfg.Pools[role]
-			rp := plan.RolePlan{Role: role, Pool: agents.FormatPool(refs), Entries: catalogs.ResolvePool(ctx, refs)}
-			if avail := agents.Available(rp.Entries); len(avail) > 0 {
-				rp.Pinned = &avail[0]
-			}
-			report.Roles = append(report.Roles, rp)
-		}
-	}
+	report := plan.Agents(ctx, catalogs, cfg, cfgErr)
 	if *asJSON {
 		if err := a.printJSON(report); err != nil {
 			return err
