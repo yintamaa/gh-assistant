@@ -84,6 +84,11 @@ func (r *Runner) Run(ctx context.Context, execs []Execution, t Task) (json.RawMe
 	var attempts []Attempt
 	for _, e := range execs {
 		out, log, err := r.runOne(ctx, e, t)
+		if err == nil && len(t.Schema) > 0 {
+			if verr := ValidateAnswer(t.Schema, out); verr != nil {
+				err = fmt.Errorf("answer does not match the schema: %w", verr)
+			}
+		}
 		a := Attempt{Agent: e.String(), OK: err == nil, Log: log}
 		if err != nil {
 			a.Error = err.Error()
@@ -217,8 +222,14 @@ func claudeRunArgs(e Execution, t Task) []string {
 	if t.Write {
 		tools = "Read,Glob,Grep,Edit,Write"
 	}
+	// --tools limits which built-in tools exist at all (--allowedTools only
+	// pre-approves); --setting-sources user skips the repository's own
+	// .claude settings (hooks would run its commands) and the empty strict
+	// MCP config skips its .mcp.json servers.
 	args := []string{"-p", "--model", e.Model, "--output-format", "json", "--json-schema", string(t.Schema),
-		"--permission-mode", "dontAsk", "--allowedTools", tools, "--no-session-persistence"}
+		"--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk",
+		"--setting-sources", "user", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+		"--no-session-persistence"}
 	if e.Effort != "" {
 		args = append(args, "--effort", e.Effort)
 	}
@@ -243,10 +254,11 @@ func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessa
 	if res.Type != "result" || res.Subtype != "success" || res.IsError {
 		return nil, log, fmt.Errorf("claude did not succeed: %s %s", res.Subtype, truncate(res.Result, 500))
 	}
-	if len(res.Structured) == 0 || string(res.Structured) == "null" {
-		return validJSON([]byte(res.Result), log)
+	answer := res.Structured
+	if len(answer) == 0 || string(answer) == "null" {
+		answer = json.RawMessage(res.Result)
 	}
-	return validJSON(res.Structured, log)
+	return validJSON(answer, log)
 }
 
 func validJSON(b []byte, log string) (json.RawMessage, string, error) {

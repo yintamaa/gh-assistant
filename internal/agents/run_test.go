@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -21,11 +22,28 @@ func TestCodexAndClaudeArgs(t *testing.T) {
 	}
 	c := Execution{Provider: "claude", Model: "opus", Command: "/x/claude", Effort: "max"}
 	got = strings.Join(claudeRunArgs(c, Task{Schema: []byte(`{}`)}), " ")
-	if !strings.Contains(got, "--allowedTools Read,Glob,Grep --no-session-persistence") || strings.Contains(got, "Bash") || !strings.Contains(got, "--permission-mode dontAsk") {
+	if !strings.Contains(got, "--tools Read,Glob,Grep --allowedTools Read,Glob,Grep") || strings.Contains(got, "Bash") ||
+		!strings.Contains(got, "--permission-mode dontAsk") || !strings.Contains(got, "--setting-sources user") || !strings.Contains(got, "--strict-mcp-config") {
 		t.Fatalf("claude read-only args %q", got)
 	}
 	if got := strings.Join(claudeRunArgs(c, Task{Write: true}), " "); !strings.Contains(got, "Read,Glob,Grep,Edit,Write ") || strings.Contains(got, "Bash") {
 		t.Fatalf("claude implement args %q", got)
+	}
+}
+
+func TestValidateAnswer(t *testing.T) {
+	schema := []byte(`{"type":"object","properties":{"fit":{"type":"boolean"},"size":{"type":"string","enum":["S","M","L"]},
+		"findings":{"type":"array","items":{"type":"object","properties":{"line":{"type":"integer"}},"required":["line"]}}},
+		"required":["fit","size","findings"]}`)
+	good := `{"fit":true,"size":"S","findings":[{"line":3}]}`
+	if err := ValidateAnswer(schema, json.RawMessage(good)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`{}`, `{"fit":"yes","size":"S","findings":[]}`, `{"fit":true,"size":"XL","findings":[]}`,
+		`{"fit":true,"size":"S","findings":[{"line":1.5}]}`, `{"fit":true,"size":"S","findings":{}}`, `[]`} {
+		if err := ValidateAnswer(schema, json.RawMessage(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }
 
