@@ -8,6 +8,7 @@ import { renderJob } from './js/job.js';
 import { renderRepos } from './js/repos.js';
 import { renderAgents } from './js/agents.js';
 import { renderWatch } from './js/watch.js';
+import { renderUsage, short } from './js/usage.js';
 
 const POLL_MS = 4000;
 
@@ -17,6 +18,7 @@ const routes = [
   { id: 'repos', path: '#/repos', label: 'Repos', icon: 'repo', title: 'Repositories', render: renderRepos, live: false },
   { id: 'agents', path: '#/agents', label: 'Agents', icon: 'agent', title: 'Agents', render: renderAgents, live: false },
   { id: 'watch', path: '#/watch', label: 'Watch', icon: 'watch', title: 'Watch', render: renderWatch, live: true },
+  { id: 'usage', path: '#/usage', label: 'Usage', icon: 'usage', title: 'Usage', render: renderUsage, live: false },
 ];
 const jobRoute = { id: 'job', title: 'Job', render: renderJob, live: true };
 
@@ -49,6 +51,7 @@ function shell() {
   ui.title = h('h1');
   ui.context = h('span', { class: 'context' });
   ui.watch = h('span');
+  ui.usage = h('a', { class: 'usage-pill', href: '#/usage', hidden: true });
   ui.fresh = h('span');
   ui.view = h('main', { id: 'view', tabindex: '-1' });
   const app = document.getElementById('app');
@@ -61,7 +64,7 @@ function shell() {
       nav, ui.version),
     h('div', { class: 'main' },
       ui.topbar = h('header', { class: 'topbar' }, h('div', { class: 'heading' }, ui.title, ui.context),
-        h('div', { class: 'right' }, ui.watch, ui.fresh,
+        h('div', { class: 'right' }, ui.usage, ui.watch, ui.fresh,
           h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, icon('resume', 'sm'), 'Refresh'))),
       ui.view));
 }
@@ -89,10 +92,24 @@ function paintChrome() {
     if (w.running && w.status) words = `watch running · scanned ${ago(w.status.lastScan) || 'not yet'}`;
     else if (w.found && w.status) words = `watch stopped ${ago(w.status.stoppedAt || w.status.heartbeatAt)}`;
     clear(ui.watch, h('a', { href: '#/watch', class: 'watch-pill' }, dot, words));
+    paintUsage(route.id === 'board' ? overview.usage : null);
   }
   const when = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
   ui.fresh.textContent = failed ? `${failed}${when ? ' · last ' + when : ''}` : when;
   ui.fresh.className = failed ? 'fresh stale' : 'fresh';
+}
+
+// paintUsage writes today's tokens on the Board: gh-assistant's own calls
+// against the daily budget, and every agent on the machine once a usage
+// report has counted them.
+function paintUsage(u) {
+  ui.usage.hidden = !u;
+  if (!u) return;
+  const own = u.limit > 0 ? `${short(u.own)} of ${short(u.limit)}` : short(u.own);
+  ui.usage.className = `usage-pill ${u.state === 'ok' ? '' : u.state}`;
+  ui.usage.setAttribute('title', 'Tokens today. gh-assistant\'s own calls count against budget.perDayTokens; all agents include your own sessions.');
+  clear(ui.usage, h('span', { class: 'faint' }, 'Today'), h('strong', null, own), h('span', { class: 'faint' }, 'gh-assistant'),
+    u.machine >= 0 ? h('span', { class: 'u-machine' }, h('span', { class: 'sep' }, '·'), h('strong', null, short(u.machine)), h('span', { class: 'faint' }, 'all agents')) : null);
 }
 
 async function tick(force) {

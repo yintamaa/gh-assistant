@@ -176,3 +176,20 @@ func TestParseErrorsAreStable(t *testing.T) {
 		t.Fatalf("errors not in key order: %v", first)
 	}
 }
+
+func TestBudgetDefaultsAndValidation(t *testing.T) {
+	l, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := l.Config.Budget; b.PerJobTokens != 2_000_000 || b.PerDayTokens != 10_000_000 || b.PerRepoDayTokens != 5_000_000 || b.ClaudeMaxTurns != 60 {
+		t.Fatalf("defaults %+v", b)
+	}
+	l, err = Parse([]byte(`{"budget": {"perDayTokens": 0}}`))
+	if err != nil || l.Config.Budget.PerDayTokens != 0 || l.Config.Budget.PerJobTokens != 2_000_000 {
+		t.Fatalf("partial budget %+v %v", l, err)
+	}
+	if _, err := Parse([]byte(`{"budget": {"perJobTokens": -1}}`)); err == nil || !strings.Contains(err.Error(), "budget") {
+		t.Fatalf("negative budget: %v", err)
+	}
+}

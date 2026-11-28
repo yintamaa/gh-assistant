@@ -4,7 +4,7 @@
 const SAFE_URL = /^(https:\/\/github\.com\/|#\/)/;
 
 // h(tag, props, ...children): props.class, props.href (GitHub or in-app
-// links only), props.on: {event: fn}, any other key is set as an attribute.
+// links only), props.on: {event: fn}, props.style: {property: value}, any other key is set as an attribute.
 export function h(tag, props, ...children) {
   const el = document.createElement(tag);
   if (props) {
@@ -12,6 +12,9 @@ export function h(tag, props, ...children) {
       if (v === undefined || v === null || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+      // Inline style goes through the CSSOM: the page's CSP allows no
+      // style attributes.
+      else if (k === 'style') for (const [prop, val] of Object.entries(v)) el.style.setProperty(prop, String(val));
       else if (k === 'href') {
         if (SAFE_URL.test(String(v))) el.setAttribute('href', String(v));
       } else if (k === 'value') el.value = v;

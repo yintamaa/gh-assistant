@@ -39,6 +39,37 @@ type WatchOptions struct {
 	// warned holds the reload problems already logged since the last good
 	// load, so each one is logged once.
 	warned map[string]bool
+	// budgetNoted holds the spent-budget notices already logged, so each
+	// is logged once a day.
+	budgetNoted map[string]bool
+	// budgetSpent caches, within one pass, the repositories whose day
+	// budget is spent; it is cleared at every pass and after every run.
+	budgetSpent map[string]bool
+}
+
+// budgetLeft reports whether agent work may start for repo, logging a
+// spent day budget once per day and reason.
+func (o *WatchOptions) budgetLeft(e *Engine, repo string) bool {
+	if o.budgetSpent[repo] {
+		return false
+	}
+	ok, reason := e.DayBudgetLeft(repo)
+	if ok {
+		return true
+	}
+	if o.budgetSpent == nil {
+		o.budgetSpent = map[string]bool{}
+	}
+	o.budgetSpent[repo] = true
+	key := e.localNow().Format("2006-01-02") + " " + reason
+	if o.budgetNoted == nil {
+		o.budgetNoted = map[string]bool{}
+	}
+	if !o.budgetNoted[key] {
+		o.budgetNoted[key] = true
+		e.printf("watch: %s; no agent work until local midnight (scans and claim renewals go on)", reason)
+	}
+	return false
 }
 
 // reload swaps in a freshly loaded config. A problem keeps the current
@@ -237,6 +268,7 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 }
 
 func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
+	opt.budgetSpent = nil
 	// The listing uses the config of this pass throughout; a babysit pass
 	// between autoRun jobs may reload e.Cfg, and jobs run with the new one.
 	cfg := e.Cfg
@@ -300,6 +332,11 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 			}
 			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
 			// autoRun is read from the current config.
+			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil && !opt.budgetLeft(e, repo) {
+				// Not marked seen: a scan after the budget resets starts it.
+				setAction(c.Number, "deferred", "")
+				continue
+			}
 			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
 				job, err := opt.NewJob(ctx, repo, c.Number)
 				if err != nil {
@@ -310,7 +347,9 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				}
 				setAction(c.Number, "started", job.ID)
 				reported = append(reported, c)
-				if err := e.Run(ctx, job); err != nil {
+				err = e.Run(ctx, job)
+				opt.budgetSpent = nil // the run may have used tokens
+				if err != nil {
 					opt.fail(e, "watch: %s: %v", job.ID, err)
 				}
 				if opt.afterJob != nil {
@@ -346,6 +385,7 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 
 // babysitOnce runs a babysit pass on open PRs and renews live claims.
 func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
+	opt.budgetSpent = nil
 	jobs, errs := e.Store.List()
 	for _, err := range errs {
 		opt.fail(e, "watch: %v", err)
@@ -370,6 +410,20 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 			}
 			continue
 		}
+		// With the day budget spent, jobs before the babysit stage are left
+		// for tomorrow (their next step is an agent call). Babysit still
+		// runs: reading the PR, marking merged or closed jobs done, cleaning
+		// up and merging the base branch need no agent, and an agent call it
+		// does need makes the job wait at the budget check.
+		if job.Stage != "babysit" && job.Stage != "done" && !opt.budgetLeft(e, job.Repo) {
+			// No agent work today; a live claim is still renewed.
+			if job.HoldsClaim() {
+				if err := e.Maintain(ctx, job); err != nil {
+					opt.fail(e, "watch: %s: %v", job.ID, err)
+				}
+			}
+			continue
+		}
 		// The list may be stale by now: a run re-checks under the job's lock
 		// that the job was not stopped for a person meanwhile.
 		sched := *e
@@ -385,6 +439,7 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 		case job.HoldsClaim():
 			err = e.Maintain(ctx, job)
 		}
+		opt.budgetSpent = nil // the run may have used tokens
 		if err != nil {
 			opt.fail(e, "watch: %s: %v", job.ID, err)
 		}

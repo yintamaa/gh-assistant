@@ -68,6 +68,7 @@ gh assistant serve --open                        # 在本地 Web 控制台里查
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
 | `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败（check run 和 commit status）就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
+| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--json]` | 统计本机所有 Claude Code 和 Codex 会话以及 gh-assistant 自身调用的 token 用量，并给出当天的预算状态。运行前先刷新用量索引。见[用量与预算](#用量与预算)。 |
 | `serve [--addr 127.0.0.1:7777] [--open]` | 运行本地 Web 控制台（见 [Web 控制台](#web-控制台)），直到 Ctrl-C。非回环地址的 `--addr` 还需要 `--allow-remote`。 |
 | `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略创建不到 `watch.graceSeconds` 或超过 profile 中 `scan.maxAgeHours` 的 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。每一轮开始前重新读取配置，闸门、池、profile、`repos` 和间隔的修改从下一轮起生效；配置无效时只报告一次，并继续使用上一份有效配置。`--once` 在本轮有任何操作失败时以非零退出。 |
 
@@ -117,6 +118,23 @@ gh assistant serve --open
 - `Host` 头不是服务自身地址的请求一律拒绝（防 DNS rebinding）。修改必须是同源的 `POST`，带 JSON 正文；每个请求都带会话密钥。
 - 没有任何接口会执行你传入的命令。可做的动作就是流水线自己的：批准、拒绝、继续、放弃；配置修改经配置解析器校验。已在运行的 `watch` 会在下一轮读取修改后的配置。批准后仍然是先记意图、写入、回读、再记回执，并且只放行你看到原文的那个闸门：闸门被重新准备过，或已不再是 `confirm`，就什么也不运行。修改后的 PR 描述必须保留 `Fixes #N`。
 - issue 标题、评论、PR 文本和日志一律按纯文本渲染，从不当作 HTML，并有严格的 Content-Security-Policy。
+
+## 用量与预算
+
+`gh assistant usage` 和控制台的 **Usage** 页按四类统计 token（输入、输出、缓存写入、缓存读取），来源有两个：
+
+- **本机所有 agent 会话**，只读 CLI 自己的日志：Claude Code 的 `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl`（默认 `~/.claude`，含 subagent 日志）和 Codex 的 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`（默认 `~/.codex`）。同一条 Claude 消息会出现在多行里（每个内容块一行，恢复或分叉的会话中还会再出现），按消息 ID 和请求 ID 只计一次，取各项的最大值；Codex 会话按累计总量计算，每天只计当天的增量。`$GH_ASSISTANT_HOME/usage/` 下的增量索引记录每个文件读到的位置，重复扫描只读新追加的内容；文件被截断或替换时从头重读，已计过的行不会重复计数。索引按 agent、模型、项目（会话工作目录所在仓库或文件夹的名字）和日期汇总，会话位于 Job worktree 内时还记录对应的 Job。不保存任何提示词或回复内容，只保存计数、模型、日期、项目名和会话 ID 的哈希。
+- **gh-assistant 自身的调用**，按次记录在 Job 文件里，来自 CLI 的结构化输出（`codex exec --json` 与 `claude -p --output-format json` 的 usage；`codex review` 的用量从它留下的会话日志读取）。索引还没刷新时，Job 详情页也能按角色显示这些用量。
+
+预算只约束 gh-assistant 自身的调用，`0` 表示不限。预算统计输入、输出和缓存写入：缓存读取占 agent token 的大头但很便宜，默认不计入，`countCacheReads` 设为 `true` 时才计入（用量统计仍显示全部四类）：
+
+```json
+"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60, "countCacheReads": false }
+```
+
+以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算；预算用尽时不会换池里的下一个 agent 再试。超出 `perJobTokens` 的 Job 停下等人处理，原因为 `token budget exceeded (…)`。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：Job 触及其中任一项时以同样的原因进入等待，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作。babysit 期间照常进行：读取 PR、CI 和评论，把已合并或关闭的 Job 标记完成并清理，合并默认分支，这些都不需要 agent；需要 agent 的步骤则进入等待。午夜之后，`watch` 像对待其他等待中的 Job 一样恢复它们（开启 `watch.autoRun` 时，或 Job 处于 babysit 阶段时），期间未标记为已见的新候选也会被启动。调高限额后，可以在控制台点 Resume 或用 `run` 提前继续。Job 文件无法读取时，当天用量视为未知，日预算会暂停 agent 工作，直到文件修复。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
+
+![用量：本机所有 agent、按日网格和 gh-assistant 预算](docs/images/console-usage.png)
 
 ## 配置
 

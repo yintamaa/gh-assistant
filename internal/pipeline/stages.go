@@ -82,9 +82,25 @@ func (e *Engine) agent(ctx context.Context, jc *jobCtx, role string, task agents
 	if task.Timeout == 0 {
 		task.Timeout = e.AgentTimeout
 	}
+	if task.MaxTurns == 0 {
+		task.MaxTurns = e.Cfg.Config.Budget.ClaudeMaxTurns
+	}
+	// The budget is checked before every pool entry (so a spent budget never
+	// falls back to the next agent) and again on the result.
+	task.Budget = func(spent agents.Usage) error { return e.checkBudget(jc.job, spent) }
 	raw, used, attempts, err := e.Agents.Run(ctx, execs, task)
 	for _, a := range attempts {
-		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: e.now(), OK: a.OK, Error: a.Error, LogRef: a.Log})
+		at := e.now()
+		if !a.At.IsZero() && e.Now == nil {
+			at = a.At.UTC()
+		}
+		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: at, OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, ByModel: a.ByModel, Session: a.Session})
+	}
+	if isBudget(err) {
+		return agents.Execution{}, err
+	}
+	if berr := e.checkBudget(jc.job, agents.Usage{}); berr != nil {
+		return agents.Execution{}, berr
 	}
 	if err != nil {
 		last := ""
@@ -699,9 +715,15 @@ func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]sta
 	job := jc.job
 	var lastErr error
 	for _, ex := range candidates(job, "review") {
+		if err := e.checkBudget(job, agents.Usage{}); err != nil {
+			return nil, err
+		}
 		if ex.Provider == "codex" {
-			found, log, err := e.Agents.CodexReview(ctx, ex, job.Worktree, base, e.AgentTimeout)
-			job.Attempts = append(job.Attempts, state.Attempt{Role: "review", Agent: ex.String(), At: e.now(), OK: err == nil, Error: errString(err), LogRef: log})
+			found, a, err := e.Agents.CodexReview(ctx, ex, job.Worktree, base, e.AgentTimeout)
+			job.Attempts = append(job.Attempts, state.Attempt{Role: "review", Agent: a.Agent, At: e.now(), OK: err == nil, Error: errString(err), LogRef: a.Log, Usage: a.Usage, Session: a.Session})
+			if berr := e.checkBudget(job, agents.Usage{}); berr != nil {
+				return nil, berr
+			}
 			if err != nil {
 				lastErr = err
 				continue
@@ -754,7 +776,7 @@ func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]sta
 		return nil, block("no available agent for role review")
 	}
 	var b blockError
-	if errors.As(lastErr, &b) {
+	if errors.As(lastErr, &b) || isBudget(lastErr) {
 		return nil, lastErr
 	}
 	return nil, block("review: every agent failed (last: %v)", lastErr)
@@ -975,7 +997,10 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 		// The text approved at the gate (possibly edited).
 		title, body = g.Title, g.Body
 	} else if in := job.Intent("pr-create"); in == nil || in.State != state.IntentDone {
-		title, body = e.prText(ctx, jc)
+		var err error
+		if title, body, err = e.prText(ctx, jc); err != nil {
+			return err
+		}
 	}
 	receipt, err := e.write(ctx, job, writeOp{
 		id: "pr-create", kind: "pr-create", target: job.Upstream + " " + head,
@@ -1020,7 +1045,7 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 
 // prText fills the PR template with the reply agent; a plain body is the
 // fallback. The body always links the issue.
-func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
+func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string, error) {
 	job, prof := jc.job, jc.prof
 	title := job.PRTitle
 	if title == "" {
@@ -1047,6 +1072,10 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 		if strings.TrimSpace(ans.Body) != "" {
 			body = ans.Body
 		}
+	} else if isBudget(err) || ctx.Err() != nil {
+		// A spent budget stops the job; it is not a reason to post a plain
+		// body instead.
+		return "", "", err
 	} else {
 		job.Note(e.now(), "submit", "reply agent failed, using a plain PR body: %v", err)
 	}
@@ -1056,7 +1085,7 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 	if len(title) > 200 {
 		title = title[:200]
 	}
-	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
+	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body, nil
 }
 
 // tailBuffer keeps the last max bytes written to it.

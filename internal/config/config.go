@@ -50,6 +50,8 @@ type Config struct {
 	// Gates sets auto, confirm or off per stage (see GateFor).
 	Gates map[string]string `json:"gates,omitempty"`
 	Watch Watch             `json:"watch"`
+	// Budget bounds the tokens gh-assistant's own agent calls may use.
+	Budget Budget `json:"budget"`
 	// Repos lists bound profile IDs to work on; empty means all profiles.
 	Repos    []string                   `json:"repos"`
 	Profiles map[string]json.RawMessage `json:"profiles,omitempty"`
@@ -68,6 +70,43 @@ type Watch struct {
 	// limits); otherwise watch only reports them.
 	AutoRun bool `json:"autoRun,omitempty"`
 }
+
+// Budget bounds gh-assistant's own token use. Limits count input, output
+// and cache write tokens of the agent calls gh-assistant makes (cache reads
+// too with CountCacheReads); 0 means unlimited. Other agent use on the machine
+// (your own Claude Code or Codex sessions) is reported by `usage` but never
+// counted against these limits.
+type Budget struct {
+	// PerJobTokens stops a job for a person once its calls used this many.
+	PerJobTokens int64 `json:"perJobTokens"`
+	// PerDayTokens stops agent work across all jobs for the rest of the
+	// local day.
+	PerDayTokens int64 `json:"perDayTokens"`
+	// PerRepoDayTokens is the same per repository profile.
+	PerRepoDayTokens int64 `json:"perRepoDayTokens"`
+	// ClaudeMaxTurns is passed to `claude -p --max-turns`; 0 leaves the
+	// CLI default.
+	ClaudeMaxTurns int `json:"claudeMaxTurns"`
+	// CountCacheReads also counts cache reads, which are most of an agent's
+	// tokens but cheap, against the limits.
+	CountCacheReads bool `json:"countCacheReads,omitempty"`
+}
+
+// Count is what usage u counts against the budget.
+func (b Budget) Count(u agents.Usage) int64 {
+	if b.CountCacheReads {
+		return u.Total()
+	}
+	return u.Total() - u.CacheRead
+}
+
+// Default budgets: conservative, so a runaway loop costs little.
+const (
+	DefaultPerJobTokens     = 2_000_000
+	DefaultPerDayTokens     = 10_000_000
+	DefaultPerRepoDayTokens = 5_000_000
+	DefaultClaudeMaxTurns   = 60
+)
 
 // Gate values.
 const (
@@ -132,6 +171,8 @@ func defaults() Config {
 		Agents: map[string]string{},
 		Limits: Limits{ActiveClaimsPerRepo: 2, ReviewRounds: 6, ScanIssues: 100},
 		Watch:  Watch{ScanSeconds: 90, GraceSeconds: 60, BabysitSeconds: 3600},
+		Budget: Budget{PerJobTokens: DefaultPerJobTokens, PerDayTokens: DefaultPerDayTokens, PerRepoDayTokens: DefaultPerRepoDayTokens,
+			ClaudeMaxTurns: DefaultClaudeMaxTurns},
 	}
 }
 
@@ -255,6 +296,9 @@ func Parse(data []byte) (*Loaded, error) {
 	}
 	if cfg.Watch.ScanSeconds < 0 || cfg.Watch.GraceSeconds < 0 || cfg.Watch.BabysitSeconds < 0 {
 		errs = append(errs, "watch intervals must not be negative")
+	}
+	if b := cfg.Budget; b.PerJobTokens < 0 || b.PerDayTokens < 0 || b.PerRepoDayTokens < 0 || b.ClaudeMaxTurns < 0 {
+		errs = append(errs, "budget values must not be negative (0 means unlimited)")
 	}
 	if cfg.Limits.ScanIssues > 1000 {
 		errs = append(errs, "limits.scanIssues must be at most 1000")

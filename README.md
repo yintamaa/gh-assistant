@@ -84,6 +84,7 @@ gh assistant serve --open                        # the same jobs and config in a
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
 | `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks (check runs and commit statuses) caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
+| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--json]` | Token usage of every Claude Code and Codex session on this machine and of gh-assistant's own calls, with today's budget status. Refreshes the usage index first. See [Usage and budgets](#usage-and-budgets). |
 | `serve [--addr 127.0.0.1:7777] [--open]` | Runs the local web console (see [Web console](#web-console)) until Ctrl-C. A non-loopback `--addr` also needs `--allow-remote`. |
 | `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds` or older than the profile's `scan.maxAgeHours`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). Re-reads the config before every pass, so edits to gates, pools, profiles, `repos` and intervals apply from the next pass; an invalid config is reported once and the last good one is kept. `--once` exits non-zero if anything in the pass failed. |
 
@@ -163,6 +164,47 @@ Security:
   runs. An edited PR description must keep its `Fixes #N`.
 - Issue titles, comments, PR text and logs are only ever rendered as text, never as HTML, under a strict
   Content-Security-Policy.
+
+## Usage and budgets
+
+`gh assistant usage` and the console's **Usage** page count tokens in four kinds (input, output, cache write, cache
+read) from two sources:
+
+- **Every agent session on this machine**, read-only from the CLIs' own logs: Claude Code's
+  `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl` (default `~/.claude`, subagent logs included) and Codex's
+  `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (default `~/.codex`). A Claude message that appears on several
+  lines (one per content block, again in a resumed or forked session) is counted once, by message and request ID,
+  at its largest counts; Codex sessions are counted from their cumulative totals, so each day gets only that day's
+  growth. An incremental index in `$GH_ASSISTANT_HOME/usage/` remembers how far each file was read, so repeated scans
+  only read what was appended; a truncated or replaced file is read again without counting old lines twice. It keeps
+  daily rows by agent, model, project (the repository or folder name of the session's working directory) and, for a
+  session inside a job worktree, the job. No prompt or response text is stored, only counts, models, days, project
+  names and hashed session IDs.
+- **gh-assistant's own calls**, recorded per call in the job file from the CLIs' structured output
+  (`codex exec --json` usage, `claude -p --output-format json` usage; a `codex review`'s usage is read from the
+  session log it leaves). Job detail shows them by role even before the index is refreshed.
+
+Budgets bound gh-assistant's own calls only; `0` means unlimited. They count input, output and cache write tokens:
+cache reads are most of an agent's tokens but cheap, so they are left out unless `countCacheReads` is `true` (usage
+totals still show all four kinds):
+
+```json
+"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60, "countCacheReads": false }
+```
+
+The values above are the defaults. Budgets are checked before every agent call and again on its result, and a spent
+budget never falls back to the next agent in the pool. A job over `perJobTokens` stops for you with the reason
+`token budget exceeded (…)`. `perDayTokens` and `perRepoDayTokens` count the local day: a job that reaches either
+waits with the same reason, and `watch` keeps scanning and renewing claims but starts or continues no agent work
+until local midnight. Babysitting goes on meanwhile: reading the PR, its checks and comments, marking merged or closed
+jobs done, cleaning up and merging the base branch need no agent, and a step that does need one waits. After midnight
+`watch` resumes waiting jobs as it does any other (with `watch.autoRun`, or for a job at the
+babysit stage), and new candidates, left unseen meanwhile, are started. Resume in the console or `run` continues a
+job sooner once you raise a limit. If a job file cannot be read, today's usage is unknown and day budgets pause agent
+work until it is fixed. Your own Claude Code and Codex sessions are shown next to them but never count against them.
+`claudeMaxTurns` is passed to `claude -p --max-turns`; agent timeouts are unchanged.
+
+![Usage: all agents on this machine, the daily grid and gh-assistant's budget](docs/images/console-usage.png)
 
 ## Configuration
 

@@ -3,6 +3,7 @@
 import { h, clear } from './dom.js';
 import * as api from './api.js';
 import { ago, clock, stamp, bytes, statusChip, needsLabel, track, prMeta, timeEl, isTime, reasonText, receiptText } from './fmt.js';
+import { short as tokens, total, stacked } from './usage.js';
 
 const STAGE_NAMES = { triage: 'Triage', claim: 'Claim', worktree: 'Worktree', implement: 'Implement', review: 'Review', submit: 'Submit', babysit: 'Babysit', done: 'Done', other: 'Other' };
 const LOG_GROUPS = { triage: 'Triage', implement: 'Implement and verify', review: 'Review', submit: 'Reply agent (PR text, review replies)', other: 'Other' };
@@ -101,6 +102,28 @@ function logs(d, redraw) {
     ])))));
 }
 
+// usagePanel is the tokens the job's agent calls reported, by role, and
+// the per-job budget.
+function usagePanel(d) {
+  const u = d.usage || {};
+  const sum = total(u);
+  const roles = {};
+  let unknown = 0;
+  for (const a of d.attempts) {
+    if (!a.usage) { unknown++; continue; }
+    roles[a.role] = (roles[a.role] || 0) + total(a.usage);
+  }
+  const limit = d.budgetPerJob || 0;
+  const used = d.budgetUsed || 0;
+  const state = limit > 0 ? (used >= limit ? 'over' : used * 5 >= limit * 4 ? 'near' : '') : '';
+  const counted = d.countCacheReads ? 'all kinds' : 'without cache reads';
+  return panel('Token usage', limit > 0 ? `${tokens(used)} of ${tokens(limit)} per job, ${counted}` : `${tokens(sum)} · no per-job limit`, h('div', { class: 'body' },
+    limit > 0 ? h('div', { class: `u-meter ${state}` }, h('span', { style: { width: `${Math.min(100, (100 * used) / limit)}%` } })) : null,
+    sum ? stacked(u) : h('div', { class: 'hint' }, 'No agent call has reported usage yet.'),
+    Object.keys(roles).length ? h('dl', { class: 'kv u-roles' }, Object.entries(roles).map(([r, n]) => [h('dt', null, r), h('dd', null, tokens(n))])) : null,
+    unknown ? h('div', { class: 'hint' }, `${unknown} ${unknown === 1 ? 'call' : 'calls'} reported no usage.`) : null));
+}
+
 function side(d) {
   const roles = h('table', { class: 'data' }, h('tbody', null, d.executions.map((e) => h('tr', null,
     h('td', { class: 'muted' }, e.role),
@@ -126,6 +149,7 @@ function side(d) {
       s && s.mergeable ? [h('dt', null, 'Mergeable'), h('dd', null, s.mergeable.toLowerCase())] : null,
       d.handledComments ? [h('dt', null, 'Handled'), h('dd', null, `${d.handledComments} comments and checks`)] : null))));
   }
+  parts.push(usagePanel(d));
   parts.push(panel('Branch', null, h('div', { class: 'body' }, h('dl', { class: 'kv' },
     h('dt', null, 'Branch'), h('dd', { class: 'mono' }, d.branch || ''),
     h('dt', null, 'Worktree'), h('dd', { class: 'mono' }, d.worktree || ''),

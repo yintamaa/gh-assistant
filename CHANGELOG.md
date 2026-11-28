@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Token accounting: `gh assistant usage [--days 7|30] [--by day|model|project|provider|job] [--json]` and a console
+  Usage page (today, 7 and 30 day totals by token kind, a 12-week daily grid, per-agent and per-model meters, by
+  project and by job tables, budget status; `GET /api/usage?days=N`). Every Claude Code and Codex session on the
+  machine is read from the CLIs' own logs (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` respected) into an incremental,
+  de-duplicated index under `$GH_ASSISTANT_HOME/usage/` that stores counts only, never prompt or response text.
+- Each agent call in a job file records the tokens its CLI reported (`codex exec --json`, `claude -p` usage, a
+  `codex review`'s session log); job detail shows them by role, and the Board header shows today's own usage.
+- Budgets: `budget.perJobTokens` (default 2M), `perDayTokens` (10M) and `perRepoDayTokens` (5M), counting only
+  gh-assistant's own calls, checked before each agent call and on each result, never falling back to another pool
+  entry. The per-job budget stops the job with `token budget exceeded (…)`; a day budget makes it wait, and `watch`
+  starts no agent work until local midnight (babysitting goes on; only its agent steps wait). Budgets count input,
+  output and cache write tokens; `budget.countCacheReads` adds cache reads. `budget.claudeMaxTurns` (default 60) is passed to `claude -p --max-turns`.
 - `gh assistant serve [--addr 127.0.0.1:7777] [--open]`: a local web console over the same job files and config.
   Board (one row per job, grouped into needs you, in progress, waiting on maintainers and done, with the state, PR,
   checks and latest event; filters by state, repository and words), Needs you (pending gates

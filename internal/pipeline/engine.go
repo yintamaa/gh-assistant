@@ -442,7 +442,10 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 				e.Agents.LogDir = e.logDir(job)
 			}
 			g.Kind, g.Target = state.GatePRCreate, job.Upstream
-			g.Title, g.Body = e.prText(ctx, jc)
+			var err error
+			if g.Title, g.Body, err = e.prText(ctx, jc); err != nil {
+				return err
+			}
 			g.Summary += " with this title and description:"
 		}
 	case "babysit":

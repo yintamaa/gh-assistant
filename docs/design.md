@@ -163,6 +163,25 @@ data always goes to a human.
   good config; each distinct error is logged once (also to `watch.json`) until a load succeeds, and makes
   `watch --once` exit non-zero. `identity` is resolved and checked against `gh` only at start.
 - Every external write records an intent first and a receipt after a read-back confirms it (section 8).
+- `usage/index.json` is the token usage index (`internal/usage`): per log file the offset read, its size, modification
+  time and a hash of its first bytes; the largest counts seen per Claude message (keyed by a hash of message and
+  request ID) and per Codex session (its cumulative total), kept 120 days for de-duplication; and daily rows of
+  tokens by provider, model, project and job. A refresh stats every log, opens only changed ones, reads only complete
+  lines from where it stopped, and starts a file over when it shrank or its head changed; the de-duplication state
+  keeps lines counted before from counting again. Only counts, model names, local days, project names (the base name
+  of the nearest directory with a `.git` entry, or the job's upstream inside a job worktree) and hashed session IDs
+  are stored. A version change rebuilds it from the logs.
+- Token accounting and budgets. Each agent attempt in a job file carries the usage its CLI reported
+  (`codex exec --json` turn usage or cumulative token_count, `claude -p` `modelUsage`/`usage`, a `codex review`'s
+  session log, whose hash is recorded so the index does not count it twice). gh-assistant's own exec and `claude -p`
+  calls leave no session log (`--ephemeral`, `--no-session-persistence`), so machine-wide totals are the index plus
+  those calls. `budget.perJobTokens`, `perDayTokens` and `perRepoDayTokens` count only the job files' attempts, in
+  input, output and cache write tokens (`budget.countCacheReads` adds cache reads; `Budget.Count`): the
+  engine checks them before every pool entry and on every result, and a spent budget never falls back to the next
+  entry: the per-job budget blocks the job for a person, a day budget makes it wait. `watch` checks the day budgets
+  (cached per pass) before starting a job or running one before the babysit stage, and only renews those claims
+  until local midnight, then resumes waiting jobs as usual. Babysit-stage jobs keep running; their agent steps wait at
+  the engine's budget check. Unreadable job files make today's usage unknown, which pauses day-budgeted work.
 
 ## 8. Write guard
 
@@ -222,7 +241,10 @@ config parser and writes it atomically.
   approve, reject; stopped jobs: resume, abandon), job detail (timeline, pinned Executions, findings, write ledger,
   log tails), Repos (gates, `activeClaimsPerRepo`, scan hints, verify commands and claim template of a profile; the
   read-only bind draft, saved on confirm), Agents (CLIs, catalogs, role pools checked by the parser and the
-  catalogs), Watch (heartbeat, last scan, candidates and skip reasons). The page polls the JSON API every 4 s while
+  catalogs), Watch (heartbeat, last scan, candidates and skip reasons), Usage (`GET /api/usage?days=N`: today, 7 and
+  30 day totals with the four token kinds, a 12-week daily grid in quantile steps of the accent, per-agent and
+  per-model meters, by project and by job tables, and gh-assistant's budget status; the index is rescanned at most
+  every 30 s). The Board header shows today's own tokens against `perDayTokens`. The page polls the JSON API every 4 s while
   visible.
 - **Board sections.** A job is in *Needs you* when it has a pending gate or is stopped for a person (the count in the
   sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR and the last
@@ -269,6 +291,7 @@ gh assistant babysit [<repo>#<issue>]     # one pass over open PRs
 gh assistant abandon <repo>#<issue> --reason TEXT
 gh assistant watch [--once]               # scan + babysit loop
 gh assistant status                       # jobs
+gh assistant usage [--days N] [--by KEY]  # token usage of all local agents, budgets
 gh assistant serve [--addr ADDR] [--open] # local web console
 ```
 
