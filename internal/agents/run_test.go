@@ -85,3 +85,17 @@ Some trailing text.`
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestCleanVerdict(t *testing.T) {
+	for _, out := range []string{"No issues found.", "Reviewed the change. No issues found.", "I did not find any issues in this change.", "LGTM", "- No bugs found."} {
+		if !CleanVerdict(out) {
+			t.Errorf("not clean: %q", out)
+		}
+	}
+	for _, out := range []string{"No issues in the parser, but the writer loses data.", "There are no issues with naming; however the lock leaks.",
+		"I was unable to finish the review.", "", "The code has no tests. Looks good otherwise"} {
+		if CleanVerdict(out) {
+			t.Errorf("clean: %q", out)
+		}
+	}
+}

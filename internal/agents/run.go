@@ -306,16 +306,34 @@ func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string,
 		return nil, log, err
 	}
 	findings := ParseCodexReview(string(out))
-	if len(findings) == 0 && !cleanReviewRe.MatchString(string(out)) {
+	if len(findings) == 0 && !CleanVerdict(string(out)) {
 		return nil, log, fmt.Errorf("codex review output has neither findings nor a clear \"no issues\" verdict")
 	}
 	return findings, log, nil
 }
 
-// cleanReviewRe recognises an explicit "nothing found" verdict. Output that
-// has no findings and no such verdict is treated as a failed review, never
-// as a clean one.
-var cleanReviewRe = regexp.MustCompile(`(?i)\b(no (?:issues|problems|bugs|findings|regressions)|(?:did not|didn't|could not|couldn't) (?:find|identify|spot) any|nothing to (?:report|flag)|looks good|lgtm)\b`)
+var (
+	// cleanSentenceRe is a whole sentence that says nothing was found.
+	cleanSentenceRe = regexp.MustCompile(`(?i)^(?:overall,?\s+)?(?:no (?:issues|problems|bugs|findings|regressions)(?: (?:were )?(?:found|identified|detected))?|i (?:did not|didn't|could not|couldn't) (?:find|identify|spot) any (?:issues|problems|bugs)(?: in (?:this|the) (?:change|diff))?|nothing to (?:report|flag)|lgtm|(?:the change |this change |it )?looks good(?: to me)?)$`)
+	// contrastRe marks a qualified verdict ("no issues in X, but ...").
+	contrastRe      = regexp.MustCompile(`(?i)\b(but|however|although|except|apart from|aside from|other than)\b`)
+	sentenceSplitRe = regexp.MustCompile(`[.!?\n]+`)
+)
+
+// CleanVerdict reports whether review output without findings states, as a
+// whole sentence and without qualification, that nothing was found. Mixed or
+// unknown output is a failed review, never a clean one.
+func CleanVerdict(out string) bool {
+	if contrastRe.MatchString(out) {
+		return false
+	}
+	for _, s := range sentenceSplitRe.Split(out, -1) {
+		if cleanSentenceRe.MatchString(strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "-*"))) {
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	findingRe  = regexp.MustCompile(`^\s*(?:[-*]\s*)?\[(P[0-3])\]\s*(.+?)\s*$`)
