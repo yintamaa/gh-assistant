@@ -90,6 +90,22 @@ type Attempt struct {
 	OK     bool      `json:"ok"`
 	Error  string    `json:"error,omitempty"`
 	LogRef string    `json:"log,omitempty"`
+	// Usage is the tokens the call reported; nil when it reported none.
+	Usage *agents.Usage `json:"usage,omitempty"`
+	// Session lists hashes of session logs the call left (codex review),
+	// so the usage index does not count them a second time.
+	Session string `json:"session,omitempty"`
+}
+
+// Usage adds up the tokens of every recorded agent call.
+func (j *Job) Usage() agents.Usage {
+	var u agents.Usage
+	for _, a := range j.Attempts {
+		if a.Usage != nil {
+			u.Add(*a.Usage)
+		}
+	}
+	return u
 }
 
 // Event is one line of the job's history.

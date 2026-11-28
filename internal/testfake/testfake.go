@@ -60,6 +60,10 @@ func Install(t testing.TB, root string) string {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GHA_WORLD", filepath.Join(root, "world.json"))
 	t.Setenv("GHA_AGENTS", filepath.Join(root, "agents.json"))
+	// The fakes' session logs (codex review) and the usage index read these,
+	// never the user's own.
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex-home"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "claude-home"))
 	return bin
 }
 
@@ -161,6 +165,58 @@ type AgentWorld struct {
 	CommentsReply  string          `json:"commentsReply"`
 	Prompts        []string        `json:"prompts"`
 	Roles          []string        `json:"roles"`
+	// Tokens is the total each call reports (default 1200): codex splits it
+	// into input (a third of it cached) and output, claude into input, cache
+	// write, cache read and output.
+	Tokens int64 `json:"tokens"`
+	// Calls counts every agent call.
+	Calls int `json:"calls"`
+}
+
+func (a *AgentWorld) tokens() int64 {
+	if a.Tokens > 0 {
+		return a.Tokens
+	}
+	return 1200
+}
+
+// codexUsage is a `codex exec --json` event stream ending in turn.completed.
+func codexUsage(n int64) string {
+	out := n / 6
+	in := n - out
+	return fmt.Sprintf(`{"type":"thread.started","thread_id":"fake"}
+{"type":"turn.started"}
+{"type":"turn.completed","usage":{"input_tokens":%d,"cached_input_tokens":%d,"output_tokens":%d}}
+`, in, in/3, out)
+}
+
+func claudeUsage(n int64) map[string]any {
+	q := n / 6
+	return map[string]any{"input_tokens": q, "cache_creation_input_tokens": q, "cache_read_input_tokens": n - 4*q, "output_tokens": 2 * q}
+}
+
+// writeReviewSession leaves a codex rollout for a review in dir, as codex
+// review does.
+func writeReviewSession(n int64, call int) {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		return
+	}
+	now := time.Now()
+	day := filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
+	if os.MkdirAll(day, 0o700) != nil {
+		return
+	}
+	dir, _ := os.Getwd()
+	id := fmt.Sprintf("fake-review-%d-%d", now.UnixNano(), call)
+	ts := now.UTC().Format(time.RFC3339Nano)
+	out := n / 6
+	in := n - out
+	body := fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":%q,"timestamp":%q,"cwd":%q,"source":{"subagent":"review"}}}
+{"timestamp":%q,"type":"turn_context","payload":{"cwd":%q,"model":"fake-review-model"}}
+{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":0,"output_tokens":%d,"total_tokens":%d}}}}
+`, ts, id, ts, dir, ts, dir, ts, in, out, n)
+	_ = os.WriteFile(filepath.Join(day, "rollout-"+id+".jsonl"), []byte(body), 0o600)
 }
 
 func loadJSON(env string, v any) {
@@ -414,8 +470,10 @@ func fakeAgent(provider string, args []string) int {
 	var a AgentWorld
 	loadJSON("GHA_AGENTS", &a)
 	defer saveJSON("GHA_AGENTS", &a)
+	a.Calls++
 	if len(args) > 0 && args[0] == "review" {
 		a.Roles = append(a.Roles, provider+":codex-review")
+		writeReviewSession(a.tokens(), a.Calls)
 		n := 0
 		if a.ReviewCalls < len(a.Reviews) {
 			n = a.Reviews[a.ReviewCalls]
@@ -437,8 +495,15 @@ func fakeAgent(provider string, args []string) int {
 	a.Prompts = append(a.Prompts, p)
 	if a.Fail[provider] {
 		a.Roles = append(a.Roles, provider+":failed")
+		// The tokens spent before the failure are still reported.
+		if provider == "codex" && hasFlag(args, "--json") {
+			fmt.Print(codexUsage(a.tokens()))
+		}
 		fmt.Fprintln(os.Stderr, "error: usage limit reached (429)")
 		return 1
+	}
+	if provider == "codex" && hasFlag(args, "--json") {
+		fmt.Print(codexUsage(a.tokens()))
 	}
 	dir, _ := os.Getwd()
 	if d := flagValue(args, "--cd"); d != "" {
@@ -462,7 +527,7 @@ func fakeAgent(provider string, args []string) int {
 			}
 			_ = os.WriteFile(filepath.Join(dir, "fix.txt"), []byte(strings.Join(keep, "\n")), 0o644)
 			b, _ := json.Marshal(map[string]any{"summary": "resolved", "commitMessage": "", "prTitle": "", "failingTest": "", "testFailedBeforeFix": false, "notes": ""})
-			return writeAnswer(provider, args, b)
+			return writeAnswer(provider, args, b, a.tokens())
 		}
 		f, err := os.OpenFile(filepath.Join(dir, "fix.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -504,17 +569,27 @@ func fakeAgent(provider string, args []string) int {
 		return 1
 	}
 	b, _ := json.Marshal(answer)
-	return writeAnswer(provider, args, b)
+	return writeAnswer(provider, args, b, a.tokens())
 }
 
-func writeAnswer(provider string, args []string, b []byte) int {
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
+func writeAnswer(provider string, args []string, b []byte, tokens int64) int {
 	if provider == "codex" {
 		if err := os.WriteFile(flagValue(args, "--output-last-message"), b, 0o600); err != nil {
 			return 1
 		}
 		return 0
 	}
-	res, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "", "structured_output": json.RawMessage(b)})
+	res, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "", "structured_output": json.RawMessage(b),
+		"usage": claudeUsage(tokens), "num_turns": 3})
 	fmt.Println(string(res))
 	return 0
 }

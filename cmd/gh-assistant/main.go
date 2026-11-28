@@ -26,7 +26,7 @@ var runner ghx.Runner
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = `Assistant for GitHub - an on-call agent for your GitHub repos
+const usageText = `Assistant for GitHub - an on-call agent for your GitHub repos
 
 Usage:
   gh assistant [--config FILE] <command> [flags]
@@ -44,12 +44,16 @@ Commands:
   abandon <repo>#<issue> --reason TEXT
                                  post "Abandon:" on a live claim and stop the job
   watch [--once]                 scan for new issues and babysit open jobs until interrupted
+  usage [--days 7|30] [--json]    token usage of every local Claude Code and Codex session, and budgets
+        [--by day|model|project|provider|job]
   serve [--addr 127.0.0.1:7777]  local web console: board, approvals, job details, repos, agents
         [--open]
   version                        print the version
 
 Environment:
   GH_ASSISTANT_HOME   data directory (default ~/.gh-assistant); config defaults to $GH_ASSISTANT_HOME/config.json
+  CLAUDE_CONFIG_DIR   Claude Code's directory, read by usage (default ~/.claude)
+  CODEX_HOME          Codex's directory, read by usage (default ~/.codex)
 
 GitHub writes (claim and other comments, pushes to your fork, pull requests) happen only in
 run/babysit/abandon/watch, behind per-stage gates; claim and submit ask for confirmation by
@@ -83,7 +87,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	global := flag.NewFlagSet("gh-assistant", flag.ContinueOnError)
 	global.SetOutput(stderr)
 	global.StringVar(&a.configPath, "config", "", "config file (default $GH_ASSISTANT_HOME/config.json)")
-	global.Usage = func() { fmt.Fprint(stdout, usage) }
+	global.Usage = func() { fmt.Fprint(stdout, usageText) }
 	if err := global.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -92,7 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	rest := global.Args()
 	if len(rest) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 	cmd, rest := rest[0], rest[1:]
@@ -114,16 +118,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = a.abandon(ctx, rest)
 	case "watch":
 		err = a.watch(ctx, rest)
+	case "usage":
+		err = a.usage(rest)
 	case "serve":
 		err = a.serve(ctx, rest)
 	case "version":
 		fmt.Fprintln(stdout, "gh-assistant", version)
 		return 0
 	case "help":
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, usageText)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
+		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
 	}
 	if errors.Is(err, flag.ErrHelp) {

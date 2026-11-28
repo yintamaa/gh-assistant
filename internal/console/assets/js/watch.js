@@ -11,6 +11,7 @@ function result(c) {
   if (c.action === 'started') return h('span', { class: 'chip run' }, 'job started');
   if (c.action === 'reported') return h('span', { class: 'chip wait' }, 'new candidate');
   if (c.action === 'failed') return h('span', { class: 'chip block' }, 'could not start');
+  if (c.action === 'deferred') return h('span', { class: 'chip wait' }, 'waiting for the token budget');
   if (c.job) return h('a', { href: `#/jobs/${encodeURIComponent(c.job)}` }, 'has a job');
   if (c.excluded && c.excluded.length) return h('span', { class: 'muted' }, c.excluded.join('; '));
   if (c.seen) return h('span', { class: 'faint' }, 'reported earlier');

@@ -87,6 +87,8 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 - 进程重启后从记录的阶段继续：不重复认领、不重复开 PR。
 - `watch` 在每一轮扫描和每一轮 babysit（包括 autoRun Job 之间穿插的 babysit）之前重新读取并校验 `config.json`，整体替换：闸门、池（只影响之后创建的 Job）、profile、`repos`、限额和间隔从该轮起生效。一次扫描从头到尾使用它开始时的配置列出 issue。配置无法加载或校验失败、文件为空（编辑器尚未保存完）或文件已被删除时，继续使用上一份有效配置；每种错误在下一次成功加载前只记录一次（也写入 `watch.json`），并使 `watch --once` 以非零退出。`identity` 只在启动时解析，并与 `gh` 的登录账号核对。
 - 每个对外写操作先写意图记录，回读确认后才写回执（见第 8 节）。
+- `usage/index.json` 是 token 用量索引（`internal/usage`）：每个日志文件读到的位置、大小、修改时间和开头字节的哈希；每条 Claude 消息（以消息 ID 和请求 ID 的哈希为键）和每个 Codex 会话（累计总量）见过的最大计数，保留 120 天用于去重；以及按 provider、模型、项目和 Job 汇总的每日行。刷新时 stat 每个日志，只打开有变化的文件，从上次停下的位置只读完整的行；文件变短或开头变了就从头重读，去重状态保证已计过的行不再计数。只保存计数、模型名、本地日期、项目名（最近一个含 `.git` 的目录名；在 Job worktree 内则为 Job 的 upstream）和会话 ID 的哈希。索引版本变化时从日志重建。
+- Token 计量与预算。Job 文件中每次 agent 调用都带有 CLI 报告的用量（`codex exec --json` 的 turn usage 或累计 token_count、`claude -p` 的 `modelUsage`/`usage`、`codex review` 的会话日志，并记下其哈希，索引不会重复计数）。gh-assistant 自己的 exec 和 `claude -p` 调用不留会话日志（`--ephemeral`、`--no-session-persistence`），所以全机总量等于索引加上这些调用。`budget.perJobTokens`、`perDayTokens` 和 `perRepoDayTokens` 只统计 Job 文件中的调用：引擎在池中每个条目运行前和每个结果之后检查，预算用尽一律停下等人，不回退到下一个 agent。`watch` 在启动或继续 Job 前检查当日预算，用尽后到本地午夜前只续期认领。
 
 ## 8. 写保护
 
@@ -102,7 +104,7 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 
 `gh assistant serve` 是同一份文件之上的第二个前端，不是第二套引擎。读取直接来自数据目录（Job 文件原子写入，读到的要么是旧文件要么是新文件）；每个动作都调用流水线：`Engine.Approve` 按 token 批准一个闸门，并像 `run` 一样继续跑；`Engine.Reject` 停下 Job 交给人，不写任何东西；`Engine.Resume` 继续运行但不批准任何闸门；`Engine.Abandon` 就是 CLI 的 abandon。它们都先取得该 Job 的锁，所以控制台、`run` 和 `watch` 不会同时处理同一个 Job；Job 正忙时直接报告，不等待。配置修改经 `config.Update`：先取得配置文件的跨进程锁，只有文件仍是页面加载时的版本才应用，用配置解析器校验结果后原子写入。
 
-- **页面。** 看板（按仓库和阶段排列的 Job）、待处理（带原文的待批准闸门：批准、修改后批准、拒绝；停下的 Job：继续、放弃）、Job 详情（时间线、固定的 Execution、评审问题、写入账本、日志末尾）、仓库（闸门、`activeClaimsPerRepo`，以及 profile 的扫描提示、验证命令和认领模板；只读的 bind 草稿，确认后才保存）、Agent（CLI、模型目录、经解析器和模型目录校验的角色池）、Watch（心跳、最近一次扫描、候选与跳过原因）。页面可见时每 4 秒轮询一次 JSON API。
+- **页面。** 看板（按仓库和阶段排列的 Job）、待处理（带原文的待批准闸门：批准、修改后批准、拒绝；停下的 Job：继续、放弃）、Job 详情（时间线、固定的 Execution、评审问题、写入账本、日志末尾）、仓库（闸门、`activeClaimsPerRepo`，以及 profile 的扫描提示、验证命令和认领模板；只读的 bind 草稿，确认后才保存）、Agent（CLI、模型目录、经解析器和模型目录校验的角色池）、Watch（心跳、最近一次扫描、候选与跳过原因）、Usage（`GET /api/usage?days=N`：今天、7 天和 30 天的总量及四类 token，12 周的按日网格按强调色分位着色，按 agent 和模型的进度条，按项目和按 Job 的表格，以及 gh-assistant 的预算状态；索引最多每 30 秒重扫一次）。看板顶部显示 gh-assistant 当天用量与 `perDayTokens` 的对比。页面可见时每 4 秒轮询一次 JSON API。
 - **批准绑定原文。** 页面提交闸门的 token（阶段、类型、文本和准备时间的摘要）。引擎在 Job 锁内只批准 token 一致的闸门；若期间闸门被重新准备过，则什么也不批准；如果运行到的第一个阶段不是被批准的那个，或它的闸门已不是 `confirm`，运行在做任何事之前就停下。批准 babysit 回复草稿只发出这条回复并结束本轮。修改后的文本在阶段运行前替换闸门原文；它不能为空、有长度上限，PR 描述必须保留关闭 issue 的引用，且不能包含 `gh-assistant` 标记，以免干扰回读。
 - **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，以及经重定向 URL 片段下发的会话密钥（页面存在本源存储里，以 `X-GHA-Key` 发送）；所有 API 调用两者都要，因此浏览器同样会发给本机其他端口的 cookie 本身并不够用。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话密钥；其他方法一律拒绝。cookie 名带端口，两个控制台不会互相覆盖会话（cookie 按主机而不是端口划分）。使用 `--allow-remote` 时，`Host` 只接受本机自己的地址，控制台不能设置验证命令（无论是编辑 profile 还是带验证命令的 bind 草稿）；明文 HTTP 不加密，访问另一台机器上的控制台推荐用 SSH 隧道连到回环监听。已在运行的 `watch` 每轮开始前重新加载配置，控制台的修改从它的下一轮起生效。
 - **文本只是文本。** API 返回做了 HTML 转义的 JSON；页面用 `textContent` 构建每个元素，从不把数据当标记解析；链接只指向 `https://github.com/`；严格的 Content-Security-Policy 不允许内联脚本和样式。日志末尾有上限（64 KiB）并去掉终端转义序列。本地路径以 `~` 相对显示。
@@ -119,6 +121,7 @@ gh assistant babysit [<repo>#<issue>]     # 对打开的 PR 跑一轮
 gh assistant abandon <repo>#<issue> --reason TEXT
 gh assistant watch [--once]               # 扫描 + babysit 常驻
 gh assistant status                       # Job 列表
+gh assistant usage [--days N] [--by KEY]  # 本机所有 agent 的 token 用量与预算
 gh assistant serve [--addr ADDR] [--open] # 本地 Web 控制台
 ```
 

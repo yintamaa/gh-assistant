@@ -1,0 +1,87 @@
+package pipeline
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/state"
+	"github.com/yintamaa/gh-assistant/internal/usage"
+)
+
+// budgetPrefix starts the reason of a job stopped by a token budget.
+const budgetPrefix = "token budget exceeded"
+
+// checkBudget returns a block error when job, having spent extra more
+// tokens in a call not recorded yet, is over a configured budget. Day
+// budgets count only gh-assistant's own agent calls (the job files), for the
+// local day of now.
+func (e *Engine) checkBudget(job *state.Job, extra agents.Usage) error {
+	b := e.Cfg.Config.Budget
+	if b.PerJobTokens <= 0 && b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
+		return nil
+	}
+	mine := job.Usage()
+	mine.Add(extra)
+	if b.PerJobTokens > 0 && mine.Total() >= b.PerJobTokens {
+		return block("%s (this job used %s of %s tokens per job; raise budget.perJobTokens or set it to 0, then resume)",
+			budgetPrefix, usage.Short(mine.Total()), usage.Short(b.PerJobTokens))
+	}
+	if b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
+		return nil
+	}
+	day := e.ownDay(job, extra)
+	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
+		return block("%s (gh-assistant used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perDayTokens and resume)",
+			budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))
+	}
+	if r := day.Repos[job.Repo]; b.PerRepoDayTokens > 0 && r >= b.PerRepoDayTokens {
+		return block("%s (%s used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perRepoDayTokens and resume)",
+			budgetPrefix, job.Repo, usage.Short(r), usage.Short(b.PerRepoDayTokens))
+	}
+	return nil
+}
+
+// ownDay is today's own usage from the job files, with job's unsaved
+// attempts (and extra) in place of its saved copy.
+func (e *Engine) ownDay(job *state.Job, extra agents.Usage) usage.Day {
+	jobs, _ := e.Store.List()
+	now := e.localNow()
+	list := make([]state.Job, 0, len(jobs)+1)
+	for _, j := range jobs {
+		if j.ID != job.ID {
+			list = append(list, j)
+		}
+	}
+	cur := *job
+	if !extra.IsZero() {
+		cur.Attempts = append(append([]state.Attempt(nil), job.Attempts...), state.Attempt{At: now, Usage: &extra})
+	}
+	list = append(list, cur)
+	return usage.OwnDay(list, now)
+}
+
+func (e *Engine) localNow() time.Time {
+	if e.Now != nil {
+		return e.Now().Local()
+	}
+	return time.Now()
+}
+
+// DayBudgetLeft reports whether gh-assistant may start agent work for repo
+// today; when it may not, reason says which budget is spent.
+func (e *Engine) DayBudgetLeft(repo string) (bool, string) {
+	b := e.Cfg.Config.Budget
+	if b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
+		return true, ""
+	}
+	jobs, _ := e.Store.List()
+	day := usage.OwnDay(jobs, e.localNow())
+	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
+		return false, fmt.Sprintf("%s for today (%s of %s)", budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))
+	}
+	if r := day.Repos[repo]; repo != "" && b.PerRepoDayTokens > 0 && r >= b.PerRepoDayTokens {
+		return false, fmt.Sprintf("%s for %s today (%s of %s)", budgetPrefix, repo, usage.Short(r), usage.Short(b.PerRepoDayTokens))
+	}
+	return true, ""
+}

@@ -98,6 +98,7 @@ type Server struct {
 	runs   *runs
 	drafts *drafts
 	agents *agentsCache
+	usage  usageCache
 	static http.Handler
 }
 

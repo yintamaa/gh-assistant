@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,12 +238,97 @@ func writeLog(t testing.TB, home, id, name, text string) {
 //
 //	GHA_CONSOLE_FIXTURES=/tmp/gha-demo go test ./internal/console -run TestWriteFixtures
 //	GH_ASSISTANT_HOME=/tmp/gha-demo gh-assistant serve
+//
+// With GHA_USAGE_FIXTURES=/tmp/gha-logs it also gives the jobs' agent calls
+// token usage and writes made-up Claude Code and Codex session logs under
+// /tmp/gha-logs/claude and /tmp/gha-logs/codex (point CLAUDE_CONFIG_DIR and
+// CODEX_HOME there) for the Usage page.
 func TestWriteFixtures(t *testing.T) {
 	dir := os.Getenv("GHA_CONSOLE_FIXTURES")
 	if dir == "" {
 		t.Skip("set GHA_CONSOLE_FIXTURES to write the fixtures")
 	}
 	seedFixtures(t, dir, time.Now())
+	if logs := os.Getenv("GHA_USAGE_FIXTURES"); logs != "" {
+		seedUsage(t, dir, logs, time.Now())
+	}
 	data, _ := json.Marshal(map[string]string{"home": dir})
 	t.Log(string(data))
+}
+
+// seedUsage adds token usage to the fixture jobs' agent calls and writes
+// twelve weeks of made-up session logs.
+func seedUsage(t testing.TB, home, logs string, now time.Time) {
+	t.Helper()
+	store := state.Store{Dir: home}
+	jobs, _ := store.List()
+	seed := uint64(7)
+	rnd := func(n int64) int64 {
+		seed = seed*6364136223846793005 + 1442695040888963407
+		return int64((seed >> 33) % uint64(n))
+	}
+	for i := range jobs {
+		j := &jobs[i]
+		for k := range j.Attempts {
+			if !j.Attempts[k].OK {
+				continue
+			}
+			j.Attempts[k].Usage = &agents.Usage{Input: 4000 + rnd(9000), CacheWrite: 20000 + rnd(60000), CacheRead: 150000 + rnd(500000), Output: 3000 + rnd(12000)}
+		}
+		if err := store.Save(j, j.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := []string{"widgets", "gizmo-cli", "notes", "dotfiles", "telemetry-sdk"}
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for d := 83; d >= 0; d-- {
+		day := now.AddDate(0, 0, -d)
+		if day.Weekday() == time.Sunday && rnd(3) > 0 {
+			continue
+		}
+		var claude strings.Builder
+		sessions := 1 + rnd(4)
+		for s := int64(0); s < sessions; s++ {
+			cwd := filepath.Join("/work", projects[rnd(int64(len(projects)))])
+			msgs := 10 + rnd(60)
+			for m := int64(0); m < msgs; m++ {
+				at := time.Date(day.Year(), day.Month(), day.Day(), 9+int(rnd(10)), int(rnd(60)), 0, 0, time.Local)
+				if at.After(now) {
+					at = now.Add(-time.Duration(m+1) * time.Minute)
+				}
+				model := "claude-opus-demo"
+				if rnd(8) == 0 {
+					model = "claude-haiku-demo"
+				}
+				fmt.Fprintf(&claude, `{"type":"assistant","timestamp":%q,"cwd":%q,"sessionId":"demo-%d-%d","requestId":"req-%d-%d-%d","message":{"id":"msg-%d-%d-%d","model":%q,"usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"output_tokens":%d}}}`+"\n",
+					at.UTC().Format(time.RFC3339), cwd, d, s, d, s, m, d, s, m, model, 2+rnd(20), 500+rnd(6000), 20000+rnd(90000), 50+rnd(1500))
+			}
+		}
+		write(filepath.Join(logs, "claude", "projects", "-work-demo", fmt.Sprintf("day-%02d.jsonl", d)), claude.String())
+		if rnd(3) == 0 {
+			continue
+		}
+		at := time.Date(day.Year(), day.Month(), day.Day(), 14, 0, 0, 0, time.Local)
+		if at.After(now) {
+			at = now.Add(-time.Hour)
+		}
+		cwd := filepath.Join("/work", projects[rnd(int64(len(projects)))])
+		if d == 0 && len(jobs) > 0 && jobs[0].Worktree != "" {
+			cwd = jobs[0].Worktree
+		}
+		in := 200000 + rnd(2000000)
+		cached := in * 8 / 10
+		body := fmt.Sprintf(`{"timestamp":%q,"type":"session_meta","payload":{"id":"codex-demo-%d","cwd":%q}}`+"\n"+
+			`{"timestamp":%q,"type":"turn_context","payload":{"cwd":%q,"model":"gpt-demo-codex"}}`+"\n"+
+			`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":%d,"output_tokens":%d}}}}`+"\n",
+			at.UTC().Format(time.RFC3339), d, cwd, at.UTC().Format(time.RFC3339), cwd, at.Add(time.Minute).UTC().Format(time.RFC3339), in, cached, 2000+rnd(30000))
+		write(filepath.Join(logs, "codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"), fmt.Sprintf("rollout-demo-%d.jsonl", d)), body)
+	}
 }

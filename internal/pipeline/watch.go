@@ -39,6 +39,27 @@ type WatchOptions struct {
 	// warned holds the reload problems already logged since the last good
 	// load, so each one is logged once.
 	warned map[string]bool
+	// budgetNoted holds the spent-budget notices already logged, so each
+	// is logged once a day.
+	budgetNoted map[string]bool
+}
+
+// budgetLeft reports whether agent work may start for repo, logging a
+// spent day budget once per day and reason.
+func (o *WatchOptions) budgetLeft(e *Engine, repo string) bool {
+	ok, reason := e.DayBudgetLeft(repo)
+	if ok {
+		return true
+	}
+	key := e.localNow().Format("2006-01-02") + " " + reason
+	if o.budgetNoted == nil {
+		o.budgetNoted = map[string]bool{}
+	}
+	if !o.budgetNoted[key] {
+		o.budgetNoted[key] = true
+		e.printf("watch: %s; no agent work until local midnight (scans and claim renewals go on)", reason)
+	}
+	return false
 }
 
 // reload swaps in a freshly loaded config. A problem keeps the current
@@ -300,6 +321,11 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 			}
 			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
 			// autoRun is read from the current config.
+			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil && !opt.budgetLeft(e, repo) {
+				// Not marked seen: a scan after the budget resets starts it.
+				setAction(c.Number, "deferred", "")
+				continue
+			}
 			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
 				job, err := opt.NewJob(ctx, repo, c.Number)
 				if err != nil {
@@ -363,6 +389,15 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 		if job.Status == state.StatusBlocked {
 			// A blocked job is not re-run, but its live claim is still
 			// renewed until a person releases it.
+			if job.HoldsClaim() {
+				if err := e.Maintain(ctx, job); err != nil {
+					opt.fail(e, "watch: %s: %v", job.ID, err)
+				}
+			}
+			continue
+		}
+		if !opt.budgetLeft(e, job.Repo) {
+			// No agent work today; a live claim is still renewed.
 			if job.HoldsClaim() {
 				if err := e.Maintain(ctx, job); err != nil {
 					opt.fail(e, "watch: %s: %v", job.ID, err)

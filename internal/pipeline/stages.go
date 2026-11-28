@@ -82,9 +82,22 @@ func (e *Engine) agent(ctx context.Context, jc *jobCtx, role string, task agents
 	if task.Timeout == 0 {
 		task.Timeout = e.AgentTimeout
 	}
+	if task.MaxTurns == 0 {
+		task.MaxTurns = e.Cfg.Config.Budget.ClaudeMaxTurns
+	}
+	// The budget is checked before every pool entry (so a spent budget never
+	// falls back to the next agent) and again on the result.
+	task.Budget = func(spent agents.Usage) error { return e.checkBudget(jc.job, spent) }
 	raw, used, attempts, err := e.Agents.Run(ctx, execs, task)
 	for _, a := range attempts {
-		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: e.now(), OK: a.OK, Error: a.Error, LogRef: a.Log})
+		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: e.now(), OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, Session: a.Session})
+	}
+	var b blockError
+	if errors.As(err, &b) {
+		return agents.Execution{}, err
+	}
+	if berr := e.checkBudget(jc.job, agents.Usage{}); berr != nil {
+		return agents.Execution{}, berr
 	}
 	if err != nil {
 		last := ""
@@ -699,9 +712,15 @@ func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]sta
 	job := jc.job
 	var lastErr error
 	for _, ex := range candidates(job, "review") {
+		if err := e.checkBudget(job, agents.Usage{}); err != nil {
+			return nil, err
+		}
 		if ex.Provider == "codex" {
-			found, log, err := e.Agents.CodexReview(ctx, ex, job.Worktree, base, e.AgentTimeout)
-			job.Attempts = append(job.Attempts, state.Attempt{Role: "review", Agent: ex.String(), At: e.now(), OK: err == nil, Error: errString(err), LogRef: log})
+			found, a, err := e.Agents.CodexReview(ctx, ex, job.Worktree, base, e.AgentTimeout)
+			job.Attempts = append(job.Attempts, state.Attempt{Role: "review", Agent: a.Agent, At: e.now(), OK: err == nil, Error: errString(err), LogRef: a.Log, Usage: a.Usage, Session: a.Session})
+			if berr := e.checkBudget(job, agents.Usage{}); berr != nil {
+				return nil, berr
+			}
 			if err != nil {
 				lastErr = err
 				continue

@@ -92,6 +92,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request, sess session) {
 		err = s.inbox(w)
 	case get && p == "/watch":
 		err = s.watch(w)
+	case get && p == "/usage":
+		err = s.usageReport(w, r)
 	case get && p == "/repos":
 		err = s.repos(w)
 	case post && p == "/repos/settings":
@@ -288,12 +290,13 @@ func prSettled(j *state.Job) bool {
 }
 
 type overviewView struct {
-	Columns     []string  `json:"columns"`
-	Jobs        []jobView `json:"jobs"`
-	Errors      []string  `json:"errors,omitempty"`
-	NeedsYou    int       `json:"needsYou"`
-	Watch       watchView `json:"watch"`
-	GeneratedAt time.Time `json:"generatedAt"`
+	Columns     []string   `json:"columns"`
+	Jobs        []jobView  `json:"jobs"`
+	Errors      []string   `json:"errors,omitempty"`
+	NeedsYou    int        `json:"needsYou"`
+	Watch       watchView  `json:"watch"`
+	Usage       usageBadge `json:"usage"`
+	GeneratedAt time.Time  `json:"generatedAt"`
 }
 
 func (s *Server) listJobs() ([]jobView, []string) {
@@ -312,7 +315,7 @@ func (s *Server) listJobs() ([]jobView, []string) {
 
 func (s *Server) overview(w http.ResponseWriter) error {
 	jobs, errs := s.listJobs()
-	v := overviewView{Columns: columns, Jobs: jobs, Errors: errs, Watch: s.watchState(false), GeneratedAt: s.opt.Now().UTC()}
+	v := overviewView{Columns: columns, Jobs: jobs, Errors: errs, Watch: s.watchState(false), Usage: s.usageBadge(), GeneratedAt: s.opt.Now().UTC()}
 	for _, j := range jobs {
 		if j.NeedsYou != "" {
 			v.NeedsYou++
@@ -396,6 +399,10 @@ type jobDetailView struct {
 	Summary     string            `json:"summary,omitempty"`
 	LastCheck   time.Time         `json:"lastBabysit,omitempty"`
 	Handled     int               `json:"handledComments,omitempty"`
+	// Usage is the tokens of the job's agent calls; BudgetPerJob is the
+	// per-job limit (0 unlimited).
+	Usage        agents.Usage `json:"usage"`
+	BudgetPerJob int64        `json:"budgetPerJob"`
 }
 
 func execOf(role string, e agents.Execution) execView {
@@ -489,8 +496,10 @@ func (s *Server) jobDetail(w http.ResponseWriter, id string) error {
 	if d.Findings == nil {
 		d.Findings = []state.Finding{}
 	}
+	d.Usage = j.Usage()
 	if cfg, err := s.loadConfig(); err == nil {
 		d.RoundLimit = cfg.Config.Limits.ReviewRounds
+		d.BudgetPerJob = cfg.Config.Budget.PerJobTokens
 	}
 	for _, role := range config.Roles {
 		if e, ok := j.Executions[role]; ok {

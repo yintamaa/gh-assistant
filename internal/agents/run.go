@@ -25,6 +25,13 @@ type Task struct {
 	// agent runs read-only (triage, review, reply).
 	Write   bool
 	Timeout time.Duration
+	// MaxTurns bounds Claude Code's agentic turns (--max-turns); 0 leaves
+	// the CLI default.
+	MaxTurns int
+	// Budget, when set, is asked before each pool entry runs with the
+	// tokens this call has spent so far; an error stops the call without
+	// trying further entries.
+	Budget func(spent Usage) error
 }
 
 // Attempt is the outcome of one agent in a pool.
@@ -34,6 +41,13 @@ type Attempt struct {
 	Quota bool
 	Error string
 	Log   string
+	// Usage is what the CLI reported for this call, nil when it reported
+	// nothing (a crash before the first turn, an older CLI).
+	Usage *Usage
+	// Session is a hash of the CLI's session ID when the call left a
+	// session log behind (codex review), so the log index does not count
+	// the same tokens twice.
+	Session string
 }
 
 // credentialVars are removed from the environment of agents and verify
@@ -84,14 +98,23 @@ var quotaRe = regexp.MustCompile(`(?i)rate.?limit|quota|usage limit|too many req
 // Run tries execs in order until one returns a valid structured answer.
 func (r *Runner) Run(ctx context.Context, execs []Execution, t Task) (json.RawMessage, Execution, []Attempt, error) {
 	var attempts []Attempt
+	var spent Usage
 	for _, e := range execs {
-		out, log, err := r.runOne(ctx, e, t)
+		if t.Budget != nil {
+			if berr := t.Budget(spent); berr != nil {
+				return nil, Execution{}, attempts, berr
+			}
+		}
+		out, log, used, err := r.runOne(ctx, e, t)
 		if err == nil && len(t.Schema) > 0 {
 			if verr := ValidateAnswer(t.Schema, out); verr != nil {
 				err = fmt.Errorf("answer does not match the schema: %w", verr)
 			}
 		}
-		a := Attempt{Agent: e.String(), OK: err == nil, Log: log}
+		a := Attempt{Agent: e.String(), OK: err == nil, Log: log, Usage: used}
+		if used != nil {
+			spent.Add(*used)
+		}
 		if err != nil {
 			a.Error = err.Error()
 			a.Quota = quotaRe.MatchString(err.Error())
@@ -115,9 +138,9 @@ func (r *Runner) logPath(role string) string {
 	return filepath.Join(r.LogDir, fmt.Sprintf("%s-%s-%d.log", time.Now().UTC().Format("20060102T150405"), role, r.seq))
 }
 
-func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessage, string, error) {
+func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, error) {
 	if e.Command == "" || !ValidModelID(e.Model) {
-		return nil, "", fmt.Errorf("execution %s is not pinned to a program and model", e)
+		return nil, "", nil, fmt.Errorf("execution %s is not pinned to a program and model", e)
 	}
 	timeout := t.Timeout
 	if timeout <= 0 {
@@ -131,7 +154,7 @@ func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessa
 	case "claude":
 		return r.claude(ctx, e, t)
 	}
-	return nil, "", fmt.Errorf("unsupported provider %q", e.Provider)
+	return nil, "", nil, fmt.Errorf("unsupported provider %q", e.Provider)
 }
 
 // run executes command with the prompt on stdin, writing combined output to
@@ -180,39 +203,45 @@ func (r *Runner) run(ctx context.Context, role, dir, command string, args []stri
 
 // codexArgs builds `codex exec` arguments. The sandbox is workspace-write
 // (writes limited to the working directory) for implement and read-only
-// otherwise; the answer is read from --output-last-message.
+// otherwise; the answer is read from --output-last-message and the event
+// stream on stdout (--json) carries the token usage.
 func codexArgs(e Execution, t Task, schemaPath, outPath string) []string {
 	sandbox := "read-only"
 	if t.Write {
 		sandbox = "workspace-write"
 	}
 	args := []string{"exec", "--model", e.Model, "--sandbox", sandbox, "--cd", t.Dir, "--skip-git-repo-check", "--ephemeral",
-		"--output-schema", schemaPath, "--output-last-message", outPath}
+		"--output-schema", schemaPath, "--output-last-message", outPath, "--json"}
 	if e.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(e.Effort))
 	}
 	return append(args, "-")
 }
 
-func (r *Runner) codex(ctx context.Context, e Execution, t Task) (json.RawMessage, string, error) {
+func (r *Runner) codex(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, error) {
 	tmp, err := os.MkdirTemp("", "gh-assistant-codex-*")
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer os.RemoveAll(tmp)
 	schemaPath, outPath := filepath.Join(tmp, "schema.json"), filepath.Join(tmp, "answer.json")
 	if err := os.WriteFile(schemaPath, t.Schema, 0o600); err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	_, log, err := r.run(ctx, t.Role, t.Dir, e.Command, codexArgs(e, t, schemaPath, outPath), t.Prompt)
+	stdout, log, err := r.run(ctx, t.Role, t.Dir, e.Command, codexArgs(e, t, schemaPath, outPath), t.Prompt)
+	var used *Usage
+	if u, ok := CodexExecUsage(stdout); ok {
+		used = &u
+	}
 	if err != nil {
-		return nil, log, err
+		return nil, log, used, err
 	}
 	answer, err := os.ReadFile(outPath)
 	if err != nil {
-		return nil, log, fmt.Errorf("codex wrote no answer: %w", err)
+		return nil, log, used, fmt.Errorf("codex wrote no answer: %w", err)
 	}
-	return validJSON(answer, log)
+	out, log, err := validJSON(answer, log)
+	return out, log, used, err
 }
 
 // claudeRunArgs builds `claude -p` arguments. Tools are limited to file access
@@ -236,32 +265,47 @@ func claudeRunArgs(e Execution, t Task) []string {
 	if e.Effort != "" {
 		args = append(args, "--effort", e.Effort)
 	}
+	if t.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(t.MaxTurns))
+	}
 	return args
 }
 
-func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessage, string, error) {
-	out, log, err := r.run(ctx, t.Role, t.Dir, e.Command, claudeRunArgs(e, t), t.Prompt)
-	if err != nil {
-		return nil, log, err
-	}
+func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, error) {
+	out, log, runErr := r.run(ctx, t.Role, t.Dir, e.Command, claudeRunArgs(e, t), t.Prompt)
 	var res struct {
-		Type       string          `json:"type"`
-		Subtype    string          `json:"subtype"`
-		IsError    bool            `json:"is_error"`
-		Result     string          `json:"result"`
-		Structured json.RawMessage `json:"structured_output"`
+		Type       string                      `json:"type"`
+		Subtype    string                      `json:"subtype"`
+		IsError    bool                        `json:"is_error"`
+		Result     string                      `json:"result"`
+		Structured json.RawMessage             `json:"structured_output"`
+		Usage      *ClaudeCounts               `json:"usage"`
+		ModelUsage map[string]claudeModelUsage `json:"modelUsage"`
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return nil, log, fmt.Errorf("decode claude result: %w", err)
+	// A failed run (max turns, an error result) still reports what it
+	// spent.
+	decodeErr := json.Unmarshal(bytes.TrimSpace(out), &res)
+	var used *Usage
+	if decodeErr == nil {
+		if u, ok := claudeResultUsage(res.Usage, res.ModelUsage); ok {
+			used = &u
+		}
+	}
+	if runErr != nil {
+		return nil, log, used, runErr
+	}
+	if decodeErr != nil {
+		return nil, log, used, fmt.Errorf("decode claude result: %w", decodeErr)
 	}
 	if res.Type != "result" || res.Subtype != "success" || res.IsError {
-		return nil, log, fmt.Errorf("claude did not succeed: %s %s", res.Subtype, truncate(res.Result, 500))
+		return nil, log, used, fmt.Errorf("claude did not succeed: %s %s", res.Subtype, truncate(res.Result, 500))
 	}
 	answer := res.Structured
 	if len(answer) == 0 || string(answer) == "null" {
 		answer = json.RawMessage(res.Result)
 	}
-	return validJSON(answer, log)
+	ans, log, err := validJSON(answer, log)
+	return ans, log, used, err
 }
 
 func validJSON(b []byte, log string) (json.RawMessage, string, error) {
@@ -290,9 +334,15 @@ type ReviewFinding struct {
 
 // CodexReview runs `codex review --base <base>` in dir and parses the
 // findings it prints.
-func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string, timeout time.Duration) ([]ReviewFinding, string, error) {
+//
+// `codex review` has no structured output; it does keep a session log, so
+// the review's usage is read from the session logs it left under
+// $CODEX_HOME/sessions for dir (see ReviewUsage). The returned Attempt
+// carries the log, that usage and the session hash.
+func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string, timeout time.Duration) ([]ReviewFinding, Attempt, error) {
+	a := Attempt{Agent: e.String()}
 	if e.Provider != "codex" || e.Command == "" || !ValidModelID(e.Model) {
-		return nil, "", fmt.Errorf("codex review needs a pinned codex execution")
+		return nil, a, fmt.Errorf("codex review needs a pinned codex execution")
 	}
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
@@ -304,14 +354,21 @@ func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string,
 	if e.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(e.Effort))
 	}
+	started := time.Now()
 	out, log, err := r.run(ctx, "review", dir, e.Command, args, "")
-	if err != nil {
-		return nil, log, err
+	a.Log = log
+	if u, session, ok := ReviewUsage(CodexHome(), dir, started); ok {
+		a.Usage, a.Session = &u, session
 	}
+	if err != nil {
+		a.Error = err.Error()
+		return nil, a, err
+	}
+	a.OK = true
 	// Findings are authoritative. An answer without "[P0]".."[P3]" lines is
 	// not proof of a clean change (free text can describe a defect without
 	// the markers), so the caller confirms it with a structured review.
-	return ParseCodexReview(string(out)), log, nil
+	return ParseCodexReview(string(out)), a, nil
 }
 
 var (
