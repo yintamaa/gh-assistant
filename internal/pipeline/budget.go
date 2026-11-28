@@ -1,7 +1,9 @@
 package pipeline
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
@@ -30,7 +32,11 @@ func (e *Engine) checkBudget(job *state.Job, extra agents.Usage) error {
 	if b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
 		return nil
 	}
-	day := e.ownDay(job, extra)
+	day, unreadable := e.ownDay(job, extra)
+	if unreadable > 0 {
+		return block("%s check failed: %d job files could not be read, so today's usage is unknown; fix or remove them, then resume",
+			budgetPrefix, unreadable)
+	}
 	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
 		return block("%s (gh-assistant used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perDayTokens and resume)",
 			budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))
@@ -44,8 +50,8 @@ func (e *Engine) checkBudget(job *state.Job, extra agents.Usage) error {
 
 // ownDay is today's own usage from the job files, with job's unsaved
 // attempts (and extra) in place of its saved copy.
-func (e *Engine) ownDay(job *state.Job, extra agents.Usage) usage.Day {
-	jobs, _ := e.Store.List()
+func (e *Engine) ownDay(job *state.Job, extra agents.Usage) (usage.Day, int) {
+	jobs, errs := e.Store.List()
 	now := e.localNow()
 	list := make([]state.Job, 0, len(jobs)+1)
 	for _, j := range jobs {
@@ -58,7 +64,13 @@ func (e *Engine) ownDay(job *state.Job, extra agents.Usage) usage.Day {
 		cur.Attempts = append(append([]state.Attempt(nil), job.Attempts...), state.Attempt{At: now, Usage: &extra})
 	}
 	list = append(list, cur)
-	return usage.OwnDay(list, now)
+	return usage.OwnDay(list, now), len(errs)
+}
+
+// isBudget reports whether err stops a job for a spent token budget.
+func isBudget(err error) bool {
+	var b blockError
+	return errors.As(err, &b) && strings.HasPrefix(b.reason, budgetPrefix)
 }
 
 func (e *Engine) localNow() time.Time {
@@ -75,7 +87,11 @@ func (e *Engine) DayBudgetLeft(repo string) (bool, string) {
 	if b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
 		return true, ""
 	}
-	jobs, _ := e.Store.List()
+	jobs, errs := e.Store.List()
+	if len(errs) > 0 {
+		// Usage in a file that cannot be read is unknown, not zero.
+		return false, fmt.Sprintf("%s check failed: %d job files could not be read", budgetPrefix, len(errs))
+	}
 	day := usage.OwnDay(jobs, e.localNow())
 	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
 		return false, fmt.Sprintf("%s for today (%s of %s)", budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))

@@ -139,8 +139,10 @@ type Report struct {
 	// calls that leave no log.
 	Totals Totals `json:"totals"`
 	// Own are gh-assistant's own calls only.
-	Own       Totals     `json:"own"`
+	Own Totals `json:"own"`
+	// Calendar is the last CalendarDays days; Daily is the last Days days.
 	Calendar  []DayTotal `json:"calendar"`
+	Daily     []DayTotal `json:"daily"`
 	Providers []Group    `json:"providers"`
 	Models    []Group    `json:"models"`
 	Projects  []Group    `json:"projects"`
@@ -218,6 +220,9 @@ func Build(in BuildInput) Report {
 	today := now.Format("2006-01-02")
 	dayAgo := func(n int) string { return now.AddDate(0, 0, -n).Format("2006-01-02") }
 	weekFrom, monthFrom, windowFrom, calFrom := dayAgo(6), dayAgo(29), dayAgo(in.Days-1), dayAgo(CalendarDays-1)
+	if windowFrom < calFrom {
+		calFrom = windowFrom
+	}
 
 	rep := Report{GeneratedAt: in.Now.UTC(), Today: today, Days: in.Days, Sources: in.Sources, Stats: in.Stats,
 		Providers: []Group{}, Models: []Group{}, Projects: []Group{}, Jobs: []JobGroup{}}
@@ -312,9 +317,24 @@ func Build(in BuildInput) Report {
 			}
 		}
 	}
+	// Sessions the index has counted.
+	indexed := map[string]bool{}
+	if in.Index != nil {
+		for _, r := range in.Index.Rows {
+			if r.Session != "" {
+				indexed[r.Session] = true
+			}
+		}
+	}
 	for _, r := range own {
-		// A call that left a session log is already in the index.
-		if len(r.sessions) == 0 {
+		// A call whose session logs are all in the index is counted there;
+		// one the index has not seen yet (or whose log is gone) counts from
+		// the job file.
+		covered := len(r.sessions) > 0
+		for _, s := range r.sessions {
+			covered = covered && indexed[s]
+		}
+		if !covered {
 			machine(r.Row)
 		}
 		if r.Day >= calFrom && r.Day <= today {
@@ -341,15 +361,20 @@ func Build(in BuildInput) Report {
 		}
 	}
 
-	for i := CalendarDays - 1; i >= 0; i-- {
-		day := dayAgo(i)
-		d := DayTotal{Day: day}
-		if c := cal[day]; c != nil {
-			d = *c
+	days := func(n int) []DayTotal {
+		out := make([]DayTotal, 0, n)
+		for i := n - 1; i >= 0; i-- {
+			day := dayAgo(i)
+			d := DayTotal{Day: day}
+			if c := cal[day]; c != nil {
+				d = *c
+			}
+			d.Total = d.Usage.Total()
+			out = append(out, d)
 		}
-		d.Total = d.Usage.Total()
-		rep.Calendar = append(rep.Calendar, d)
+		return out
 	}
+	rep.Calendar, rep.Daily = days(CalendarDays), days(in.Days)
 	rep.Providers = sorted(providers)
 	rep.Models = sorted(models)
 	rep.Projects = sorted(projects)

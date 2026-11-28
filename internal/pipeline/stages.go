@@ -90,7 +90,11 @@ func (e *Engine) agent(ctx context.Context, jc *jobCtx, role string, task agents
 	task.Budget = func(spent agents.Usage) error { return e.checkBudget(jc.job, spent) }
 	raw, used, attempts, err := e.Agents.Run(ctx, execs, task)
 	for _, a := range attempts {
-		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: e.now(), OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, Session: a.Session})
+		at := e.now()
+		if !a.At.IsZero() && e.Now == nil {
+			at = a.At.UTC()
+		}
+		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: at, OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, Session: a.Session})
 	}
 	var b blockError
 	if errors.As(err, &b) {
@@ -994,7 +998,10 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 		// The text approved at the gate (possibly edited).
 		title, body = g.Title, g.Body
 	} else if in := job.Intent("pr-create"); in == nil || in.State != state.IntentDone {
-		title, body = e.prText(ctx, jc)
+		var err error
+		if title, body, err = e.prText(ctx, jc); err != nil {
+			return err
+		}
 	}
 	receipt, err := e.write(ctx, job, writeOp{
 		id: "pr-create", kind: "pr-create", target: job.Upstream + " " + head,
@@ -1039,7 +1046,7 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 
 // prText fills the PR template with the reply agent; a plain body is the
 // fallback. The body always links the issue.
-func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
+func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string, error) {
 	job, prof := jc.job, jc.prof
 	title := job.PRTitle
 	if title == "" {
@@ -1066,6 +1073,10 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 		if strings.TrimSpace(ans.Body) != "" {
 			body = ans.Body
 		}
+	} else if isBudget(err) || ctx.Err() != nil {
+		// A spent budget stops the job; it is not a reason to post a plain
+		// body instead.
+		return "", "", err
 	} else {
 		job.Note(e.now(), "submit", "reply agent failed, using a plain PR body: %v", err)
 	}
@@ -1075,7 +1086,7 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 	if len(title) > 200 {
 		title = title[:200]
 	}
-	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
+	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body, nil
 }
 
 // tailBuffer keeps the last max bytes written to it.

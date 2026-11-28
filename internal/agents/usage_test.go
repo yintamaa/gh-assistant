@@ -63,6 +63,11 @@ func TestReviewUsageReadsTheReviewSession(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(day, "rollout-1.jsonl"), []byte(session("r1", dir, 3)), 0o600)
 	os.WriteFile(filepath.Join(day, "rollout-2.jsonl"), []byte(session("other", t.TempDir(), 4)), 0o600)
+	// Someone's own session in the same worktree is not the review's.
+	own := strings.Replace(session("mine", dir, 4), `"cwd"`, `"source":"vscode","cwd"`, 1)
+	os.WriteFile(filepath.Join(day, "rollout-3.jsonl"), []byte(own), 0o600)
+	// A session that reported no counts has unknown usage.
+	os.WriteFile(filepath.Join(day, "rollout-4.jsonl"), []byte(strings.SplitAfter(session("empty", dir, 1), "\n")[0]), 0o600)
 	u, sessions, ok := ReviewUsage(home, dir, since)
 	if !ok || u != (Usage{Input: 999, Output: 5}) || sessions != SessionHash("r1") {
 		t.Fatalf("usage %+v sessions %q ok %v", u, sessions, ok)

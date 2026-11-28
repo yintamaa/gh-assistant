@@ -78,10 +78,7 @@ func (a *app) printUsage(rep usage.Report, by string) {
 	rows := 0
 	switch by {
 	case "day":
-		cal := rep.Calendar
-		if len(cal) > rep.Days {
-			cal = cal[len(cal)-rep.Days:]
-		}
+		cal := rep.Daily
 		for i := len(cal) - 1; i >= 0; i-- {
 			line(cal[i].Day, cal[i].Usage)
 			sum.Add(cal[i].Usage)

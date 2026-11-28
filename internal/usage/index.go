@@ -42,7 +42,8 @@ const (
 )
 
 // maxLine bounds one log line; longer lines (huge tool output) are skipped.
-const maxLine = 64 << 20
+// A variable so tests can lower it.
+var maxLine = 64 << 20
 
 // Provider names.
 const (
@@ -233,9 +234,12 @@ func Refresh(opt Options) (*Index, Stats, error) {
 	sc.walk(Codex, filepath.Join(opt.CodexDir, "sessions"))
 	sc.walk(Codex, filepath.Join(opt.CodexDir, "archived_sessions"))
 	// Files that are gone keep their counted rows; their read state goes.
-	for p := range ix.Files {
+	live := map[string]bool{}
+	for p, st := range ix.Files {
 		if !sc.present[p] {
 			delete(ix.Files, p)
+		} else if st.Session != "" {
+			live[st.Session] = true
 		}
 	}
 	for k, v := range ix.Claude {
@@ -244,7 +248,9 @@ func Refresh(opt Options) (*Index, Stats, error) {
 		}
 	}
 	for k, v := range ix.Codex {
-		if v.At < sc.horizon {
+		// A session whose log is still indexed keeps its baseline, so a
+		// session resumed after months adds only its new tokens.
+		if v.At < sc.horizon && !live[k] {
 			delete(ix.Codex, k)
 		}
 	}
@@ -311,9 +317,10 @@ func (sc *scanner) walk(provider, root string) {
 		if err != nil {
 			return nil
 		}
-		sc.present[p] = true
+		key := pathKey(p)
+		sc.present[key] = true
 		sc.stats.Files++
-		sc.file(provider, p, info)
+		sc.file(provider, key, p, info)
 		return nil
 	})
 }
@@ -331,8 +338,15 @@ func headHash(f *os.File, size int64) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func (sc *scanner) file(provider, path string, info fs.FileInfo) {
-	st := sc.ix.Files[path]
+// pathKey is the index key of a log file: a hash, since log paths carry
+// session IDs and encoded working directories.
+func pathKey(p string) string {
+	sum := sha256.Sum256([]byte(p))
+	return hex.EncodeToString(sum[:12])
+}
+
+func (sc *scanner) file(provider, key, path string, info fs.FileInfo) {
+	st := sc.ix.Files[key]
 	size, mod := info.Size(), info.ModTime().UnixNano()
 	if st != nil && st.Size == size && st.Mod == mod {
 		return
@@ -346,7 +360,7 @@ func (sc *scanner) file(provider, path string, info fs.FileInfo) {
 	first := st == nil
 	if st == nil {
 		st = &fileState{}
-		sc.ix.Files[path] = st
+		sc.ix.Files[key] = st
 	}
 	// The head is compared once at least 256 bytes exist, so a file that
 	// was only a few bytes long at the last scan is not seen as replaced.
@@ -367,10 +381,13 @@ func (sc *scanner) file(provider, path string, info fs.FileInfo) {
 	for {
 		line, err := r.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
-			// A very long line: read the rest of it.
+			// A very long line: read the rest of it, keeping at most
+			// maxLine bytes to parse but counting every byte consumed.
 			buf := append([]byte(nil), line...)
+			consumed := int64(len(line))
 			for errors.Is(err, bufio.ErrBufferFull) {
 				line, err = r.ReadSlice('\n')
+				consumed += int64(len(line))
 				if len(buf) <= maxLine {
 					buf = append(buf, line...)
 				}
@@ -378,7 +395,7 @@ func (sc *scanner) file(provider, path string, info fs.FileInfo) {
 			if err != nil {
 				break // partial last line
 			}
-			off += int64(len(buf))
+			off += consumed
 			if len(buf) <= maxLine {
 				sc.line(provider, st, buf, first)
 			}

@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -138,3 +140,36 @@ func TestDayBudgetCountsOwnCallsAndPausesWatch(t *testing.T) {
 }
 
 func usageOf(n int64) *agents.Usage { return &agents.Usage{Input: n} }
+
+func TestBudgetSpentOnPRTextStopsBeforeThePR(t *testing.T) {
+	// triage, implement and review use 1200 each; the reply agent writing
+	// the PR text goes over 4000.
+	e := newEnv(t, `, "budget": {"perJobTokens": 4000}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || job.Stage != "submit" || !strings.HasPrefix(job.Reason, budgetPrefix) {
+		t.Fatalf("stage=%s status=%s reason=%q", job.Stage, job.Status, job.Reason)
+	}
+	if prs := e.readWorld().PRs; len(prs) != 0 {
+		t.Fatalf("a PR was opened: %+v", prs)
+	}
+}
+
+func TestUnreadableJobFilePausesDayBudgets(t *testing.T) {
+	e := newEnv(t, "")
+	if ok, _ := e.eng.DayBudgetLeft("demo"); !ok {
+		t.Fatal("no usage yet")
+	}
+	if err := os.MkdirAll(filepath.Join(e.eng.Store.Dir, "jobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.eng.Store.Dir, "jobs", "demo-7.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := e.eng.DayBudgetLeft("demo"); ok || !strings.Contains(reason, "could not be read") {
+		t.Fatalf("budget left %v %q", ok, reason)
+	}
+}

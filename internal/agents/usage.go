@@ -104,10 +104,8 @@ func CodexExecUsage(out []byte) (Usage, bool) {
 	var sum CodexCounts
 	var total *CodexCounts
 	found := false
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 64<<10), 16<<20)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] != '{' || !bytes.Contains(line, []byte("tokens")) {
 			continue
 		}
@@ -274,29 +272,44 @@ func codexSessionTotal(path, dir string, since time.Time) (string, Usage, bool) 
 		return "", Usage{}, false
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	r := bufio.NewReaderSize(f, 256<<10)
 	var id string
 	var total *CodexCounts
 	first := true
-	for sc.Scan() {
-		line := sc.Bytes()
+	for {
+		// ReadBytes has no line limit: a long tool output line is read and
+		// skipped rather than ending the scan.
+		line, err := r.ReadBytes('\n')
+		if len(line) == 0 && err != nil {
+			break
+		}
 		if first {
 			first = false
 			var meta struct {
 				Type    string `json:"type"`
 				Payload struct {
-					ID        string    `json:"id"`
-					Cwd       string    `json:"cwd"`
-					Timestamp time.Time `json:"timestamp"`
+					ID        string          `json:"id"`
+					Cwd       string          `json:"cwd"`
+					Timestamp time.Time       `json:"timestamp"`
+					Source    json.RawMessage `json:"source"`
 				} `json:"payload"`
 			}
 			if json.Unmarshal(line, &meta) != nil || meta.Type != "session_meta" || !SamePath(meta.Payload.Cwd, dir) ||
 				(!meta.Payload.Timestamp.IsZero() && meta.Payload.Timestamp.Before(since.Add(-2*time.Second))) {
 				return "", Usage{}, false
 			}
+			// codex review marks its session as a review subagent; a
+			// session that says it is something else (an interactive
+			// session someone opened in the same worktree) is not this
+			// review's. Older CLIs that record no source are accepted.
+			if src := meta.Payload.Source; len(src) > 0 && string(src) != "null" && !bytes.Contains(src, []byte("review")) {
+				return "", Usage{}, false
+			}
 			id = meta.Payload.ID
 			continue
+		}
+		if err != nil {
+			break // a partial last line
 		}
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
 			continue
@@ -313,8 +326,9 @@ func codexSessionTotal(path, dir string, since time.Time) (string, Usage, bool) 
 			total = ev.Payload.Info.Total
 		}
 	}
+	// A session that reported no counts yet has unknown usage, not zero.
 	if total == nil {
-		return id, Usage{}, id != ""
+		return id, Usage{}, false
 	}
 	return id, total.Usage(), true
 }

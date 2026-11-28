@@ -18,6 +18,9 @@ const usageMinAge = 30 * time.Second
 // usageCache serialises refreshes and remembers the last machine-wide
 // figure for the Board.
 type usageCache struct {
+	// refresh serialises reports; mu guards the figure the Board reads, so
+	// a long first scan never holds up the overview.
+	refresh  sync.Mutex
 	mu       sync.Mutex
 	today    int64
 	have     bool
@@ -68,10 +71,10 @@ func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) error {
 		days = n
 	}
 	cfg, _ := s.loadConfig()
-	s.usage.mu.Lock()
-	defer s.usage.mu.Unlock()
+	s.usage.refresh.Lock()
 	now := s.opt.Now()
 	rep, err := usage.Collect(s.opt.Home, cfg, days, usageMinAge, now)
+	s.usage.refresh.Unlock()
 	if err != nil {
 		return err
 	}
@@ -83,7 +86,9 @@ func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) error {
 			rep.Stats.Errors[i] = strings.ReplaceAll(e, h+string(filepath.Separator), "~"+string(filepath.Separator))
 		}
 	}
+	s.usage.mu.Lock()
 	s.usage.today, s.usage.have, s.usage.computed = rep.Totals.Today.Total(), true, now
+	s.usage.mu.Unlock()
 	writeJSON(w, http.StatusOK, rep)
 	return nil
 }

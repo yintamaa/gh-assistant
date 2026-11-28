@@ -162,7 +162,7 @@ func TestClaudeDedupPartialLinesAndTruncation(t *testing.T) {
 	if got := sum(ix, func(r Row) bool { return r.Provider == Claude }); got != want {
 		t.Fatalf("after delete %+v, want %+v", got, want)
 	}
-	if _, ok := ix.Files[sub]; ok {
+	if _, ok := ix.Files[pathKey(sub)]; ok {
 		t.Fatal("deleted file keeps its read state")
 	}
 }
@@ -213,6 +213,29 @@ func TestCodexCumulativeTotalsAndRotation(t *testing.T) {
 	data, _ := os.ReadFile(indexPath(f.home))
 	if strings.Contains(string(data), "secret prompt") || strings.Contains(string(data), "sess-a") || strings.Contains(string(data), "hello usage") {
 		t.Fatal("index stores text or raw session IDs")
+	}
+}
+
+func TestOverlongLinesAreSkippedWholly(t *testing.T) {
+	f := newFixture(t)
+	old := maxLine
+	maxLine = 1000
+	t.Cleanup(func() { maxLine = old })
+	p := filepath.Join(f.claude, "projects", "p", "s.jsonl")
+	long := `{"type":"user","text":"` + strings.Repeat("x", 300<<10) + `"}` + "\n"
+	write(t, p, long)
+	ix, st := f.refresh()
+	if st.Bytes != int64(len(long)) || len(ix.Rows) != 0 {
+		t.Fatalf("read %d of %d bytes, rows %d", st.Bytes, len(long), len(ix.Rows))
+	}
+	appendTo(t, p, claudeMsg("2026-03-10T10:00:00Z", f.repoDir, "s", "m", "r", "c", 1, 2, 3, 4))
+	ix, _ = f.refresh()
+	if got := sum(ix, func(Row) bool { return true }); got.Total() != 10 {
+		t.Fatalf("after the long line %+v", got)
+	}
+	data, _ := os.ReadFile(indexPath(f.home))
+	if strings.Contains(string(data), "s.jsonl") || strings.Contains(string(data), f.claude) {
+		t.Fatal("index stores log paths")
 	}
 }
 
@@ -272,6 +295,17 @@ func TestBuildCombinesLogsAndOwnCalls(t *testing.T) {
 	}
 	if rep.Models[0].Name != "gpt-x" || rep.Models[0].Total != 1307 {
 		t.Fatalf("models %+v", rep.Models)
+	}
+	if len(rep.Daily) != 7 || rep.Daily[6].Day != "2026-03-10" {
+		t.Fatalf("daily %+v", rep.Daily)
+	}
+
+	// A review whose session the index has not read yet counts from the
+	// job file.
+	jobs[0].Attempts = append(jobs[0].Attempts, state.Attempt{Role: "review", Agent: "codex:gpt-x", At: now, Usage: &agents.Usage{Input: 1000}, Session: "rev2"})
+	rep = Build(BuildInput{Index: ix, Jobs: jobs, Days: 7, Now: now, Loc: time.UTC})
+	if got := rep.Totals.Today.Total(); got != 1560 {
+		t.Fatalf("today with an unindexed review %d", got)
 	}
 }
 

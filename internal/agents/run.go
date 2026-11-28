@@ -41,6 +41,8 @@ type Attempt struct {
 	Quota bool
 	Error string
 	Log   string
+	// At is when the call ended.
+	At time.Time
 	// Usage is what the CLI reported for this call, nil when it reported
 	// nothing (a crash before the first turn, an older CLI).
 	Usage *Usage
@@ -111,7 +113,7 @@ func (r *Runner) Run(ctx context.Context, execs []Execution, t Task) (json.RawMe
 				err = fmt.Errorf("answer does not match the schema: %w", verr)
 			}
 		}
-		a := Attempt{Agent: e.String(), OK: err == nil, Log: log, Usage: used}
+		a := Attempt{Agent: e.String(), OK: err == nil, Log: log, Usage: used, At: time.Now()}
 		if used != nil {
 			spent.Add(*used)
 		}
@@ -356,7 +358,7 @@ func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string,
 	}
 	started := time.Now()
 	out, log, err := r.run(ctx, "review", dir, e.Command, args, "")
-	a.Log = log
+	a.Log, a.At = log, time.Now()
 	if u, session, ok := ReviewUsage(CodexHome(), dir, started); ok {
 		a.Usage, a.Session = &u, session
 	}
