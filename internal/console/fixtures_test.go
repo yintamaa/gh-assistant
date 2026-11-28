@@ -140,12 +140,14 @@ func seedFixtures(t testing.TB, home string, now time.Time) {
 	// Implementing.
 	j = job("gizmo-cli", "example-org/gizmo-cli", 92, "`--output json` ignores the --fields flag", "implement", state.StatusActive)
 	j.Triage = &state.Triage{Fit: true, Reason: "The JSON printer bypasses the field filter.", Size: "S", Plan: "Route JSON output through the field filter.", ETA: "half a day"}
-	note(j, ago(8*time.Minute), "worktree", "worktree ready on fix/92-change")
+	j.Rounds = 1
+	note(j, ago(40*time.Minute), "worktree", "worktree ready on fix/92-change")
+	note(j, ago(8*time.Minute), "review", "round 1: 1 findings, back to implement")
 	jobs = append(jobs, j)
 
 	// Review, round 3.
 	j = job("widgets", "example-org/widgets", 405, "Dark theme tokens are not applied to the date picker", "review", state.StatusActive)
-	j.Rounds = 3
+	j.Rounds = 2
 	j.Findings = []state.Finding{
 		{Severity: "P1", Title: "Focus ring colour still reads the light token", File: "src/datepicker/theme.ts", Line: 88, Detail: "`--focus` falls back to the light palette when the picker is portalled."},
 		{Severity: "P2", Title: "No test for the portalled picker", File: "test/datepicker.test.ts"},
@@ -157,20 +159,36 @@ func seedFixtures(t testing.TB, home string, now time.Time) {
 	j = job("telemetry-sdk", "acme-labs/telemetry-sdk", 1502, "Retry policy ignores Retry-After on 429", "babysit", state.StatusBlocked)
 	j.PR, j.PRURL = 1511, "https://github.com/acme-labs/telemetry-sdk/pull/1511"
 	j.Reason = "review comments need a human: the maintainer asks to split the change into two PRs"
+	note(j, ago(3*time.Hour), "babysit", "blocked: "+j.Reason)
 	j.Babysit = &state.BabysitState{PR: &state.PRSummary{State: "OPEN", Mergeable: "CONFLICTING", ReviewDecision: "CHANGES_REQUESTED", ChecksPassed: 9, ChecksRead: true, CheckedAt: ago(3 * time.Hour)}}
 	jobs = append(jobs, j)
 
 	// Triage.
 	j = job("widgets", "example-org/widgets", 419, "Virtualized list loses scroll position after resize", "triage", state.StatusActive)
+	note(j, ago(2*time.Minute), "triage", "queued with 4 pinned roles")
 	jobs = append(jobs, j)
 
 	// Done and stopped.
 	j = job("gizmo-cli", "example-org/gizmo-cli", 64, "Config file path is not expanded on Windows", "done", state.StatusDone)
 	j.PR, j.PRURL, j.Outcome = 70, "https://github.com/example-org/gizmo-cli/pull/70", "merged"
 	j.Babysit = &state.BabysitState{PR: &state.PRSummary{State: "MERGED", ChecksPassed: 8, ChecksRead: true, CheckedAt: ago(30 * time.Hour)}}
+	note(j, ago(30*time.Hour), "babysit", "PR #70 merged; worktree removed")
 	jobs = append(jobs, j)
 	j = job("widgets", "example-org/widgets", 377, "Support RTL in the breadcrumb component", "triage", state.StatusDiscarded)
 	j.Reason = "triage: needs a design decision on mirrored icons first"
+	note(j, ago(3*time.Hour), "triage", "not a fit: needs a design decision on mirrored icons first")
+	jobs = append(jobs, j)
+
+	// Open pull requests waiting on maintainers.
+	j = job("telemetry-sdk", "acme-labs/telemetry-sdk", 1561, "Span links are dropped when the parent context is remote", "babysit", state.StatusActive)
+	j.PR, j.PRURL = 1566, "https://github.com/acme-labs/telemetry-sdk/pull/1566"
+	j.Babysit = &state.BabysitState{LastCheck: ago(25 * time.Minute), PR: &state.PRSummary{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED", ChecksPassed: 12, ChecksRead: true, CheckedAt: ago(25 * time.Minute)}}
+	note(j, ago(25*time.Minute), "babysit", "no new comments; checks 12/12 passed")
+	jobs = append(jobs, j)
+	j = job("gizmo-cli", "example-org/gizmo-cli", 88, "Respect NO_COLOR in the progress bar", "babysit", state.StatusActive)
+	j.PR, j.PRURL = 90, "https://github.com/example-org/gizmo-cli/pull/90"
+	j.Babysit = &state.BabysitState{LastCheck: ago(50 * time.Minute), PR: &state.PRSummary{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "APPROVED", ChecksPassed: 6, ChecksRead: true, CheckedAt: ago(50 * time.Minute)}}
+	note(j, ago(50*time.Minute), "babysit", "approved by a maintainer; waiting for merge")
 	jobs = append(jobs, j)
 
 	for i, j := range jobs {

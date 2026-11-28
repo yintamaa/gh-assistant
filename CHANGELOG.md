@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `gh assistant serve [--addr 127.0.0.1:7777] [--open]`: a local web console over the same job files and config.
-  Board (jobs by repository and stage, with gate state, PR, checks and review decision), Needs you (pending gates
+  Board (one row per job, grouped into needs you, in progress, waiting on maintainers and done, with the state, PR,
+  checks and latest event; filters by state, repository and words), Needs you (pending gates
   with the exact text to approve, edit then approve, or reject; stopped jobs to resume or abandon), job detail
   (timeline, pinned agents, review findings, write ledger, log tails), Repos (gates, `activeClaimsPerRepo` and a
   profile's scan hints, verify commands and claim template; the read-only bind draft, saved on confirm), Agents

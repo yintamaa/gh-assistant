@@ -97,9 +97,9 @@ gh assistant serve --open
 # gh-assistant console: http://127.0.0.1:7777/?token=…
 ```
 
-![看板：按仓库和阶段排列的 Job](docs/images/console-board.png)
+![看板：按等待对象分组的 Job](docs/images/console-board.png)
 
-- **看板（Board）。** Job 按仓库分组、按阶段分列，显示闸门状态、PR 及其 CI 与评审结论；等你处理的卡片带"needs you"标注。
+- **看板（Board）。** 每个 Job 一行，按它在等谁分组：*Needs you*（待批准的闸门，以及可原地 *Resume* 或 *Abandon* 的已停止 Job）、*In progress*、*Waiting on maintainers*（agent 已无事可做、等维护者处理的 PR）和 *Done*。每行显示状态、issue 与 PR，以及最新事件或闸门将要发出的文本；可按状态、仓库或关键词筛选。
 - **待处理（Needs you）。** 每个等待确认的闸门，以及它将要写出的原文：认领评论、PR 标题和描述，或 babysit 的回复。*Approve* 经写入口发出，并像 `run` 一样继续跑到下一个闸门；*Edit text* 可先修改，发出的就是改后的文本；*Reject* 带上原因停下 Job，不写任何东西。停下等你处理的 Job 列出原因，可 *Resume* 或 *Abandon*。
 - **Job 详情。** 阶段时间线、固定的 agent（provider、模型、推理强度）、评审轮次与问题、写入账本（意图、回读、回执及时间）、issue 和 PR 链接，以及每个 agent 与验证日志的末尾，均以纯文本显示。
 - **仓库（Repos）。** 已绑定的 profile，可编辑安全字段：闸门、`activeClaimsPerRepo`、扫描路径和关键词、验证命令、认领模板。修改由同一个配置解析器校验；加载之后配置文件若被改过，保存会被拒绝。*Bind a repository* 运行只读的 bind 草稿，确认后才保存。

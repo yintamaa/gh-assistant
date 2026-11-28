@@ -154,7 +154,7 @@ function headerPanel(d) {
   return h('section', { class: 'panel job-header' },
     h('div', { class: 'titlebar' },
       h('div', null,
-        h('div', { class: 'eyebrow' }, h('span', { class: 'mono' }, `${d.upstream}#${d.issue}`), statusChip(d), h('span', null, `stage ${d.stage}`), h('span', null, '· updated ', timeEl(d.updatedAt)), prMeta(d).length ? h('span', null, '·') : null, prMeta(d)),
+        h('div', { class: 'eyebrow' }, h('span', { class: 'mono' }, `${d.upstream}#${d.issue}`), statusChip(d), h('span', null, `stage ${d.stage}`), h('span', null, 'updated ', timeEl(d.updatedAt)), prMeta(d)),
         h('h2', null, d.title || d.id)),
       h('div', { class: 'row' }, actions)),
     track(d, true),

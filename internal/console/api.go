@@ -192,6 +192,7 @@ type jobView struct {
 	CreatedAt time.Time        `json:"createdAt"`
 	UpdatedAt time.Time        `json:"updatedAt"`
 	Console   *runView         `json:"console,omitempty"`
+	Latest    *state.Event     `json:"latest,omitempty"` // the newest event, a board row's second line
 }
 
 // Columns of the board, in order.
@@ -226,6 +227,10 @@ func (s *Server) view(j *state.Job) jobView {
 	}
 	if j.Babysit != nil {
 		v.PRSummary = j.Babysit.PR
+	}
+	if n := len(j.Events); n > 0 {
+		e := j.Events[n-1]
+		v.Latest = &e
 	}
 	if g := pipeline.PendingGate(j); g != nil {
 		v.NeedsYou = "gate"

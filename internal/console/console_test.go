@@ -319,7 +319,7 @@ func TestReadEndpoints(t *testing.T) {
 	if code := h.getJSON("/api/overview", &ov); code != 200 {
 		t.Fatalf("overview %d", code)
 	}
-	if len(ov.Jobs) != 10 || ov.NeedsYou != 4 || len(ov.Columns) != 7 || !ov.Watch.Running {
+	if len(ov.Jobs) != 12 || ov.NeedsYou != 4 || len(ov.Columns) != 7 || !ov.Watch.Running {
 		t.Fatalf("overview jobs=%d needsYou=%d watch=%+v", len(ov.Jobs), ov.NeedsYou, ov.Watch)
 	}
 	byID := map[string]jobView{}
@@ -328,6 +328,10 @@ func TestReadEndpoints(t *testing.T) {
 	}
 	if byID["gizmo-cli-92"].Column != "implement" || byID["gizmo-cli-64"].Column != "done" || byID["widgets-377"].Column != "done" {
 		t.Fatalf("columns %+v", byID)
+	}
+	// A board row's second line is the newest event.
+	if e := byID["gizmo-cli-92"].Latest; e == nil || e.Message != "round 1: 1 findings, back to implement" {
+		t.Fatalf("latest event %+v", e)
 	}
 	if s := byID["telemetry-sdk-1530"].PRSummary; s == nil || s.ChecksFailed != 1 {
 		t.Fatalf("PR summary %+v", s)
