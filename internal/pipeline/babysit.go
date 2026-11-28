@@ -44,6 +44,12 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	if st.BaseRefName != "" && st.BaseRefName != jc.prof.DefaultBranch {
 		return block("the PR now targets %s instead of %s; update the profile or handle it by hand", st.BaseRefName, jc.prof.DefaultBranch)
 	}
+	if g := job.Gate; g != nil && g.Stage == "babysit" && g.Kind == state.GatePRComment && g.Approved {
+		// Only the reply was approved, not a whole pass: post it and stop.
+		// Anything else (conflicts, checks, new comments) waits for the next
+		// pass and its own approval.
+		return e.postApprovedReply(ctx, jc)
+	}
 	// Only now, with the PR still open, is the worktree needed.
 	if err := e.requireWorktree(ctx, jc); err != nil {
 		return err
@@ -92,9 +98,6 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 		return e.finishPending(ctx, jc)
 	}
 	if err := e.finishPending(ctx, jc); err != nil {
-		return err
-	}
-	if err := e.postApprovedReply(ctx, jc); err != nil {
 		return err
 	}
 	pushed := false

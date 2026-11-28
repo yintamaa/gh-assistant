@@ -46,13 +46,13 @@ func CheckApproval(job *state.Job, a Approval) error {
 		return ErrGateChanged
 	}
 	edited := *g
-	return applyEdit(&edited, a)
+	return applyEdit(&edited, a, job.Issue)
 }
 
 // applyEdit replaces the gate's text with an edit. Only text that is
 // written to GitHub can be edited, and an edit cannot carry the marker that
 // read-back uses to recognise our own writes.
-func applyEdit(g *state.Gate, a Approval) error {
+func applyEdit(g *state.Gate, a Approval, issue int) error {
 	if a.Title == nil && a.Body == nil {
 		return nil
 	}
@@ -85,6 +85,8 @@ func applyEdit(g *state.Gate, a Approval) error {
 			return fmt.Errorf("the text is not valid UTF-8")
 		case strings.Contains(body, "<!-- gh-assistant"):
 			return fmt.Errorf("the text must not contain a gh-assistant marker")
+		case g.Kind == state.GatePRCreate && !hasIssueRef(fixesRe.FindAllStringSubmatch(body, -1), issue):
+			return fmt.Errorf("the description must keep a closing reference to the issue, such as \"Fixes #%d\"", issue)
 		}
 		g.Body = body
 	}
@@ -99,6 +101,7 @@ func applyEdit(g *state.Gate, a Approval) error {
 // ErrGateChanged is returned.
 func (e *Engine) Approve(ctx context.Context, job *state.Job, a Approval) error {
 	eng := *e
+	eng.approving = a.Stage
 	asked := false
 	var refused error
 	eng.Confirm = func(j *state.Job, stage, _ string) bool {
@@ -113,7 +116,7 @@ func (e *Engine) Approve(ctx context.Context, job *state.Job, a Approval) error 
 		case g.Token() != a.Token:
 			refused = ErrGateChanged
 		default:
-			refused = applyEdit(g, a)
+			refused = applyEdit(g, a, j.Issue)
 		}
 		if refused != nil {
 			return false
@@ -130,8 +133,7 @@ func (e *Engine) Approve(ctx context.Context, job *state.Job, a Approval) error 
 		return errors.Join(refused, err)
 	}
 	if !asked && err == nil {
-		// The job moved on (or was already past the gate) before it could
-		// be asked: nothing was approved.
+		// The job was already finished: nothing was approved.
 		return ErrGateChanged
 	}
 	return err

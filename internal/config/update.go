@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
@@ -52,6 +54,11 @@ var updateMu sync.Mutex
 func Update(path, version string, fn func(*Config) error) (string, error) {
 	updateMu.Lock()
 	defer updateMu.Unlock()
+	unlock, err := lockConfig(path)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	data, current, out, _, err := apply(path, version, fn)
 	if err != nil {
 		return "", err
@@ -63,6 +70,29 @@ func Update(path, version string, fn func(*Config) error) (string, error) {
 		return "", err
 	}
 	return Version(out), nil
+}
+
+// lockConfig takes the cross-process lock on the config file, so the
+// version check, the edit and the write happen as one step for every
+// writer (`bind --write`, the console). It waits a few seconds for another
+// writer to finish.
+func lockConfig(path string) (func(), error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	lock := filepath.Join(dir, "."+filepath.Base(path)+".lock")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		unlock, err := state.LockPath(lock)
+		if !errors.Is(err, state.ErrLocked) || time.Now().After(deadline) {
+			if errors.Is(err, state.ErrLocked) {
+				return nil, fmt.Errorf("another gh-assistant process is writing %s; try again", path)
+			}
+			return unlock, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // Preview returns what Update would produce (validated, with its warnings)

@@ -150,6 +150,11 @@ func TestBabysitReplyWaitsForApproval(t *testing.T) {
 	if countMarker(e.readWorld(), g.Intent) != 0 {
 		t.Fatal("reply posted before approval")
 	}
+	lastCheck := job.Babysit.LastCheck
+	// A comment that arrives after the draft is not part of what is approved.
+	e.updateWorld(func(w *world) {
+		w.Comments = append(w.Comments, fakeComment{ID: 701, Issue: job.PR, User: "maintainer", Body: "Also, please rename it.", CreatedAt: time.Now().UTC()})
+	})
 	if err := e.eng.Approve(context.Background(), job, Approval{Stage: "babysit", Token: g.Token(), Body: strp("It keeps the old behaviour; see the new test.")}); err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +170,44 @@ func TestBabysitReplyWaitsForApproval(t *testing.T) {
 	}
 	if job.Babysit.PR == nil || job.Babysit.PR.State != "OPEN" {
 		t.Fatalf("PR summary %+v", job.Babysit.PR)
+	}
+	// Approving the reply did not approve a pass: the new comment is still
+	// unhandled and no pass ran.
+	if job.Handled("comment:701") || !job.Babysit.LastCheck.Equal(lastCheck) {
+		t.Fatalf("the approval ran a pass: handled701=%v lastCheck %v -> %v", job.Handled("comment:701"), lastCheck, job.Babysit.LastCheck)
+	}
+}
+
+func TestApprovalNeedsTheGateStillToBeConfirm(t *testing.T) {
+	e := newEnv(t, `, "gates": {"claim": "confirm", "submit": "confirm"}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "claim")
+	// The gate is switched to auto after the text was shown: approving
+	// must not run the stage (with or without the edit).
+	cfg := *e.cfg
+	cfg.Config.Gates = map[string]string{"claim": "auto", "submit": "confirm"}
+	e.eng.Cfg = &cfg
+	err := e.eng.Approve(context.Background(), job, Approval{Stage: "claim", Token: g.Token(), Body: strp("Claim: edited")})
+	if !errors.Is(err, ErrGateChanged) || len(e.readWorld().Comments) != 0 {
+		t.Fatalf("err=%v comments=%d", err, len(e.readWorld().Comments))
+	}
+	if j := e.reload(job); j.Status != state.StatusWaiting || j.Stage != "claim" {
+		t.Fatalf("job changed: %s %s", j.Status, j.Stage)
+	}
+}
+
+func TestEditedPRDescriptionKeepsTheIssueReference(t *testing.T) {
+	job := &state.Job{ID: "demo-1", Issue: 1, Stage: "submit", Status: state.StatusWaiting, Reason: confirmPrefix + "submit",
+		Gate: &state.Gate{Stage: "submit", Kind: state.GatePRCreate, Title: "fix: x", Body: "Body\n\nFixes #1"}}
+	tok := job.Gate.Token()
+	if err := CheckApproval(job, Approval{Stage: "submit", Token: tok, Body: strp("No reference here.")}); err == nil || !strings.Contains(err.Error(), "Fixes #1") {
+		t.Fatalf("missing reference accepted: %v", err)
+	}
+	if err := CheckApproval(job, Approval{Stage: "submit", Token: tok, Body: strp("Other text.\n\nCloses #1")}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -56,6 +56,11 @@ type Engine struct {
 	// Timeouts for agent calls and verify commands.
 	AgentTimeout  time.Duration
 	VerifyTimeout time.Duration
+
+	// approving is the stage Approve was asked to approve: the run does
+	// nothing unless that stage is the first one it reaches and it is still
+	// behind a confirm gate.
+	approving string
 }
 
 // blockError stops the job for a human.
@@ -199,12 +204,21 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 	}
 	for !job.Terminal() {
 		stage := job.Stage
-		if err := e.maintainClaim(ctx, jc); err != nil {
-			return e.settle(job, stage, err)
-		}
 		gate := e.Cfg.GateFor(stage)
 		if stage == "claim" && jc.prof.Claim.Mode == profiles.ClaimNone {
 			gate = config.GateAuto // nothing will be posted
+		}
+		if e.approving != "" {
+			// An approval only ever releases the gate it names. If the job
+			// moved on, or the gate is no longer confirm (the config changed
+			// after the text was shown), nothing runs at all.
+			if stage != e.approving || gate != config.GateConfirm {
+				return ErrGateChanged
+			}
+			e.approving = ""
+		}
+		if err := e.maintainClaim(ctx, jc); err != nil {
+			return e.settle(job, stage, err)
 		}
 		switch gate {
 		case config.GateOff:
