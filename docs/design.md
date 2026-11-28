@@ -101,7 +101,8 @@ Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is sa
    the profile's verify commands (from the user's config only) and commits with the agent's message. A verify
    failure goes back to the agent once with the log; after that the job blocks.
 6. **review** (a different agent; agents that differ from the one that actually implemented are tried first):
-   `codex review --base origin/<default>` for codex reviewers, a structured review prompt for others. Review output
+   `codex review --base origin/<default>` (forced read-only) for codex reviewers, a structured review prompt for
+   others; a diff too large for a prompt (200 KiB) is never truncated but left to a reviewer that reads the repository. Review output
    with neither findings nor an explicit "no issues" verdict counts as a failed review, not a clean one. P0–P2
    findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human. The reviewed
    commit is recorded: if the branch moves before submit (an agent resolved merge conflicts, or the user committed),
@@ -150,7 +151,11 @@ data always goes to a human.
    (`git ls-remote`), or a PR whose head is `<fork owner>:<branch>`. Only a confirming read-back stores the receipt.
    A failed or unknown write stays pending and is read back first next time; a write that reports success but does not
    read back is marked `mismatch` and blocks the job.
-3. **Narrow allowlist.** The `gh`/`git` runner checks every invocation before starting a process. Reads stay allowed.
+3. **Only reviewed commits leave the machine.** `push` refuses any HEAD other than the recorded reviewed commit;
+   submit and babysit send moved branches back through review first. With `forcePush`, the lease is only taken over
+   the sha this job pushed last; a fork branch at any other commit blocks the job. Writes need the viewer's login,
+   and read-back only accepts that account's comments.
+4. **Narrow allowlist.** The `gh`/`git` runner checks every invocation before starting a process. Reads stay allowed.
    GitHub writes are exactly `gh issue comment N --repo R --body-file F`, `gh pr comment …` (same shape),
    `gh pr create --repo --base --head owner:branch --title --body-file [--draft]` and
    `git push <fork remote> <sha|HEAD>:refs/heads/<branch>`. `--force-with-lease=refs/heads/<branch>:<sha>` on the same
@@ -159,15 +164,15 @@ data always goes to a human.
    `https://github.com/`, `worktree add/remove/prune`, `config --local user.name|user.email`, `remote add <fork>`,
    `add -A`, `commit -F`, `merge --no-edit <ref>`/`--abort`, and `rebase` only with force-push allowed. Everything else
    (`gh repo fork`/`delete`, `gh pr merge`, `git reset`, `branch -D`, REST writes, GraphQL mutations) is refused.
-4. **No credentials for agents and scripts.** Agent CLIs and verify commands run with an environment that drops
+5. **No credentials for agents and scripts.** Agent CLIs and verify commands run with an environment that drops
    `GH_TOKEN`/`GITHUB_TOKEN`, points `GH_CONFIG_DIR` at an empty directory, removes the ssh agent and git credential
    helpers and sets `core.sshCommand=false`; Claude Code is never given Bash (`--tools` limits the tools that exist)
    and does not load the repository's `.claude` settings or MCP servers. Agent answers are validated against the
    task's JSON Schema; an invalid answer moves to the next agent in the pool. This keeps them from writing to GitHub
    around the ledger; it is not a full sandbox for the repository's own test scripts.
-5. **One process per job.** Every entry point takes an exclusive per-job lock (`flock`) and reloads the job file under
+6. **One process per job.** Every entry point takes an exclusive per-job lock (`flock`) and reloads the job file under
    it before acting.
-6. **Untrusted text.** All prompts live in `internal/prompts`. Third-party text (issue, comments, reviews, CI logs, PR
+7. **Untrusted text.** All prompts live in `internal/prompts`. Third-party text (issue, comments, reviews, CI logs, PR
    template, and agent output derived from them) is wrapped in `<untrusted-data>` blocks whose closing tag is
    neutralised inside the text, under rules that forbid following instructions found there. Comment bodies are sent
    with `--body-file`, prompts on stdin; no third-party text becomes a shell command or an argument.

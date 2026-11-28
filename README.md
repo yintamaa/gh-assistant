@@ -159,6 +159,10 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   deletions, `gh repo fork`/`delete`, `gh pr merge` and every other write are refused. Local git operations are
   limited to clone, worktree, commit, merge and adding the fork remote; no git config is written. Every push URL of
   the fork remote must be the configured fork, and the checkout's `origin` must be the upstream.
+- **Only reviewed commits are pushed.** A push is refused unless HEAD is the commit the last clean review saw (a
+  clean merge of the base branch into it keeps that status). Force-pushing, where the profile allows it, may only
+  replace history this job pushed itself, never a commit someone else added to the fork branch. Writes also need a
+  known GitHub login: read-back only accepts comments by that account.
 - **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
   `run --dry-run`) never get a writing client.
 - **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside
