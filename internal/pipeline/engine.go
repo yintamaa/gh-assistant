@@ -252,6 +252,15 @@ func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
 		if err := e.checkWorktree(ctx, jc); err != nil {
 			return err
 		}
+		// Every pipeline change is committed before a stage ends, so changes
+		// to tracked files found here are someone else's: they would be
+		// committed and pushed by the next `git add -A`. Untracked files are
+		// tolerated (build output from verify).
+		if dirty, err := jc.gh.DirtyTracked(ctx, jc.job.Worktree); err != nil {
+			return err
+		} else if dirty && stage != "done" {
+			return block("worktree %s has uncommitted changes; commit, stash or discard them, then re-run", jc.job.Worktree)
+		}
 	}
 	switch stage {
 	case "triage":
@@ -301,6 +310,9 @@ func (e *Engine) Abandon(ctx context.Context, job *state.Job, reason string) err
 		return err
 	}
 	defer unlock()
+	if job.Terminal() {
+		return fmt.Errorf("%s is already %s", job.ID, job.Status)
+	}
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err

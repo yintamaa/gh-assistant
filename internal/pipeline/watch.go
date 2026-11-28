@@ -113,9 +113,14 @@ func (e *Engine) babysitOnce(ctx context.Context) {
 	for _, err := range errs {
 		e.printf("watch: %v", err)
 	}
+	selected := map[string]bool{}
+	for _, r := range e.Cfg.Config.Repos {
+		selected[r] = true
+	}
 	for i := range jobs {
 		job := &jobs[i]
-		if job.Terminal() || job.Status == state.StatusBlocked {
+		// Only repositories listed in `repos` are acted on.
+		if job.Terminal() || job.Status == state.StatusBlocked || !selected[job.Repo] {
 			continue
 		}
 		var err error

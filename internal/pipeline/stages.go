@@ -142,6 +142,19 @@ func (e *Engine) filters(ctx context.Context, jc *jobCtx) (ghx.Issue, []string, 
 	if st != "OPEN" {
 		return is, []string{"issue is " + strings.ToLower(st)}, nil
 	}
+	if is.CommentsTotal > len(is.Comments) {
+		// The issue query only carries the latest comments; an older claim
+		// must not be missed before posting ours.
+		all, err := jc.gh.IssueComments(ctx, jc.prof.Upstream, jc.job.Issue)
+		if err != nil {
+			return is, nil, err
+		}
+		is.Comments = is.Comments[:0]
+		for _, c := range all {
+			is.Comments = append(is.Comments, ghx.Comment{Author: c.User.Login, AuthorAssociation: c.AuthorAssociation, Body: c.Body, CreatedAt: c.CreatedAt})
+		}
+		is.CommentsTotal = len(is.Comments)
+	}
 	c := scan.Evaluate(jc.job.Repo, jc.prof, is, scan.Options{Now: e.now(), Self: e.Identity.Login})
 	var others []string
 	for _, x := range c.Excluded {
@@ -471,7 +484,7 @@ func actionable(f state.Finding) bool {
 func (e *Engine) review(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
 	base := "origin/" + prof.DefaultBranch
-	findings, err := e.runReview(ctx, jc, base)
+	findings, reviewed, err := e.runReview(ctx, jc, base)
 	if err != nil {
 		return err
 	}
@@ -482,11 +495,7 @@ func (e *Engine) review(ctx context.Context, jc *jobCtx) error {
 		}
 	}
 	if len(real) == 0 {
-		head, err := jc.gh.HeadSHA(ctx, job.Worktree)
-		if err != nil {
-			return err
-		}
-		job.ReviewedSHA = head
+		job.ReviewedSHA = reviewed
 		job.Findings = nil
 		job.Note(e.now(), "review", "clean (%d non-blocking notes)", len(findings))
 		job.Stage = "submit"
@@ -503,9 +512,31 @@ func (e *Engine) review(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
-// runReview uses `codex review --base` for codex reviewers and a structured
+// runReview reviews HEAD and returns the findings with the sha that was
+// reviewed. HEAD is pinned before the reviewer starts; if it moves during the
+// review the result is discarded.
+func (e *Engine) runReview(ctx context.Context, jc *jobCtx, base string) ([]state.Finding, string, error) {
+	before, err := jc.gh.HeadSHA(ctx, jc.job.Worktree)
+	if err != nil {
+		return nil, "", err
+	}
+	findings, err := e.reviewOnce(ctx, jc, base)
+	if err != nil {
+		return nil, "", err
+	}
+	after, err := jc.gh.HeadSHA(ctx, jc.job.Worktree)
+	if err != nil {
+		return nil, "", err
+	}
+	if after != before {
+		return nil, "", fmt.Errorf("HEAD moved during the review (%s -> %s); reviewing again next run", short(before), short(after))
+	}
+	return findings, before, nil
+}
+
+// reviewOnce uses `codex review --base` for codex reviewers and a structured
 // review prompt for others, falling back through the pool.
-func (e *Engine) runReview(ctx context.Context, jc *jobCtx, base string) ([]state.Finding, error) {
+func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]state.Finding, error) {
 	job := jc.job
 	var lastErr error
 	for _, ex := range candidates(job, "review") {
@@ -612,13 +643,22 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 			job.Stage = "review"
 			return nil
 		}
+		merged, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
 		if out, err := e.verify(ctx, jc); err != nil {
 			return block("verify fails after merging %s: %v\n%s", prof.DefaultBranch, err, out)
 		}
-		// A clean merge of the base branch does not change what was reviewed.
-		if job.ReviewedSHA, err = jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
+		if after, err := jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
 			return err
+		} else if after != merged {
+			job.Stage = "review"
+			job.Note(e.now(), "submit", "HEAD moved during verify (%s -> %s); reviewing again", short(merged), short(after))
+			return nil
 		}
+		// A clean merge of the base branch does not change what was reviewed.
+		job.ReviewedSHA = merged
 	}
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
 		return err

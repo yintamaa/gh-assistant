@@ -226,10 +226,8 @@ func Build(ctx context.Context, in Inputs, t Target) (*Plan, error) {
 		if j.ID == job.ID {
 			p.Existing = &j
 		}
-		if j.Repo == t.Repo && j.ID != job.ID && j.HoldsClaim() {
-			p.ActiveClaims++
-		}
 	}
+	p.ActiveClaims = state.ActiveClaims(jobs, t.Repo, job.ID)
 	if p.Existing != nil {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("a job for %s already exists at stage %s; run would resume it", job.ID, p.Existing.Stage))
 	}

@@ -234,13 +234,21 @@ func (p Profile) ForkURL(login string) string {
 // CheckoutDir is the local clone: Checkout if set, else
 // <workdir>/<owner>/<name>.
 func (p Profile) CheckoutDir(workdir string) string {
-	if p.Checkout != "" {
-		return ExpandHome(p.Checkout)
-	}
-	if workdir == "" || p.Owner() == "" || p.Name() == "" {
+	dir := ""
+	switch {
+	case p.Checkout != "":
+		dir = ExpandHome(p.Checkout)
+	case workdir == "" || p.Owner() == "" || p.Name() == "":
 		return ""
+	default:
+		dir = filepath.Join(ExpandHome(workdir), p.Owner(), p.Name())
 	}
-	return filepath.Join(ExpandHome(workdir), p.Owner(), p.Name())
+	// Relative paths would resolve differently for git commands run inside
+	// the checkout; always work with absolute ones.
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
 }
 
 // WorktreeDir is the per-issue worktree beside the checkout:

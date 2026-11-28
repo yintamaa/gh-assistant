@@ -933,6 +933,29 @@ func TestNoClaimProfileSkipsClaimGate(t *testing.T) {
 	}
 }
 
+func TestUserEditsInWorktreeStopResume(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.worktree, "README.md"), []byte("my local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "uncommitted changes") || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+	if !strings.Contains(gitRun(t, e.worktree, "status", "--porcelain"), "README.md") {
+		t.Fatal("the user's edit was committed")
+	}
+}
+
 func TestWritesDisabledRefuses(t *testing.T) {
 	e := newEnv(t, "")
 	e.eng.AllowWrites = false

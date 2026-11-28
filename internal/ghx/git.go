@@ -142,6 +142,13 @@ func (c *Client) Dirty(ctx context.Context, dir string) (bool, error) {
 	return out != "", err
 }
 
+// DirtyTracked reports uncommitted changes to tracked files only (untracked
+// build output does not count).
+func (c *Client) DirtyTracked(ctx context.Context, dir string) (bool, error) {
+	out, err := c.git(ctx, dir, "status", "--porcelain", "--untracked-files=no")
+	return out != "", err
+}
+
 // Diff returns the diff of HEAD against base (merge-base form).
 func (c *Client) Diff(ctx context.Context, dir, base string) (string, error) {
 	return c.git(ctx, dir, "diff", base+"...HEAD")

@@ -41,14 +41,24 @@ func (a *app) confirm(yes bool) func(job *state.Job, stage, summary string) bool
 	}
 }
 
-func (a *app) engine(ctx context.Context, cfg *config.Loaded, yes bool, until string) *pipeline.Engine {
+func (a *app) engine(ctx context.Context, cfg *config.Loaded, yes bool, until string) (*pipeline.Engine, error) {
 	id := a.identity(ctx, cfg, true)
+	// gh writes as whoever it is logged in as; read-back matches that
+	// account, so it must be the identity the user configured.
+	viewer, err := a.client.Viewer(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the GitHub account gh is logged in as: %w", err)
+	}
+	if id.Login != "" && !strings.EqualFold(id.Login, viewer.Login) {
+		return nil, fmt.Errorf("gh is logged in as %s but identity.github is %s; switch accounts with `gh auth switch` or fix the config", viewer.Login, id.Login)
+	}
+	id.Login = viewer.Login
 	return &pipeline.Engine{
 		Cfg: cfg, Store: state.Store{Dir: a.home}, Runner: runner, Agents: &agents.Runner{},
 		Identity: pipeline.Identity{Login: id.Login, Name: id.Name, Email: id.Email},
 		Machine:  hostname(), Confirm: a.confirm(yes), Until: until, Out: a.stdout,
 		AllowWrites: true, ReadbackDelay: a.readbackDelay,
-	}
+	}, nil
 }
 
 // requiredRoles must be pinned before a job is created; without them the
@@ -133,7 +143,11 @@ func (a *app) runPipeline(ctx context.Context, cfg *config.Loaded, target string
 		fmt.Fprintf(a.stdout, "%s is %s (%s); nothing to do\n", job.ID, job.Status, firstNonEmpty(job.Reason, job.Outcome))
 		return nil
 	}
-	if err := a.engine(ctx, cfg, yes, until).Run(ctx, job); err != nil {
+	eng, err := a.engine(ctx, cfg, yes, until)
+	if err != nil {
+		return err
+	}
+	if err := eng.Run(ctx, job); err != nil {
 		return err
 	}
 	a.printJobLine(job)
@@ -193,7 +207,10 @@ func (a *app) babysit(ctx context.Context, args []string) error {
 	}
 	// No --until: a babysit pass returns by itself, and a merged or closed
 	// PR continues into done (cleanup) in the same run.
-	eng := a.engine(ctx, cfg, *yes, "")
+	eng, err := a.engine(ctx, cfg, *yes, "")
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for i := range jobs {
 		job := &jobs[i]
@@ -240,7 +257,11 @@ func (a *app) abandon(ctx context.Context, args []string) error {
 	if !a.confirm(*yes)(&job, "abandon", "post \"Abandon: "+*reason+"\" (if a claim is live) and stop the job") {
 		return fmt.Errorf("not confirmed; re-run with --yes")
 	}
-	if err := a.engine(ctx, cfg, *yes, "").Abandon(ctx, &job, *reason); err != nil {
+	eng, err := a.engine(ctx, cfg, *yes, "")
+	if err != nil {
+		return err
+	}
+	if err := eng.Abandon(ctx, &job, *reason); err != nil {
 		return err
 	}
 	a.printJobLine(&job)
@@ -258,7 +279,10 @@ func (a *app) watch(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng := a.engine(ctx, cfg, *yes, "")
+	eng, err := a.engine(ctx, cfg, *yes, "")
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(a.stdout, "watching %s (scan every %ds, babysit every %ds; Ctrl-C to stop)\n",
 		strings.Join(cfg.Config.Repos, ", "), cfg.Config.Watch.ScanSeconds, cfg.Config.Watch.BabysitSeconds)
 	return eng.Watch(ctx, pipeline.WatchOptions{Once: *once, NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {

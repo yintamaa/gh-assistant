@@ -38,6 +38,28 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
 		return err
 	}
+	// A fix committed by an earlier pass whose push failed is pushed now,
+	// instead of asking an agent to fix an already fixed tree again.
+	head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+	if err != nil {
+		return err
+	}
+	remote, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, jc.prof.ForkRemote, job.Branch)
+	if err != nil {
+		return err
+	}
+	if remote != "" && remote != head {
+		if err := jc.gh.Fetch(ctx, job.Worktree, jc.prof.ForkRemote, job.Branch); err != nil {
+			return err
+		}
+		if jc.gh.IsAncestor(ctx, job.Worktree, remote, head) {
+			job.Note(e.now(), "babysit", "pushing local commits from an earlier pass")
+			if err := e.ensureReviewed(ctx, jc, "unpushed commits"); err != nil {
+				return err
+			}
+			return e.push(ctx, jc)
+		}
+	}
 	pushed := false
 	if st.Mergeable == "CONFLICTING" {
 		job.Note(e.now(), "babysit", "conflicts with %s: merging it", jc.prof.DefaultBranch)
@@ -98,7 +120,7 @@ func (e *Engine) ensureReviewed(ctx context.Context, jc *jobCtx, what string) er
 // reviewChange reviews the current change; real findings stop the job for a
 // human instead of looping.
 func (e *Engine) reviewChange(ctx context.Context, jc *jobCtx, what string) error {
-	findings, err := e.runReview(ctx, jc, "origin/"+jc.prof.DefaultBranch)
+	findings, reviewed, err := e.runReview(ctx, jc, "origin/"+jc.prof.DefaultBranch)
 	if err != nil {
 		return err
 	}
@@ -108,11 +130,7 @@ func (e *Engine) reviewChange(ctx context.Context, jc *jobCtx, what string) erro
 			return block("review of the %s found problems (first: [%s] %s); a human should look before it is pushed", what, f.Severity, f.Title)
 		}
 	}
-	head, err := jc.gh.HeadSHA(ctx, jc.job.Worktree)
-	if err != nil {
-		return err
-	}
-	jc.job.ReviewedSHA = head
+	jc.job.ReviewedSHA = reviewed
 	return nil
 }
 
