@@ -88,7 +88,7 @@ gh assistant status                              # jobs on disk
 
 | Stage | What happens | Default gate |
 |---|---|---|
-| triage | Re-checks the scan filters, clones or fetches the checkout, asks the triage agent for `fit`, `reason`, `location`, `size`, `plan`, `eta`. Not a fit: the job is discarded with the reason. | auto |
+| triage | Re-checks the scan filters, clones or fetches the checkout, and asks the triage agent, working in a throwaway snapshot of `origin/<default>`, for `fit`, `reason`, `location`, `size`, `plan`, `eta`. Not a fit: the job is discarded with the reason. | auto |
 | claim | Re-checks for other claims and linked PRs right before posting and honours `activeClaimsPerRepo`; posts the profile's claim template. The claim is renewed every `renewHours` until the PR is open. | **confirm** |
 | worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch, with your repo-local identity. | auto |
 | implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
@@ -164,9 +164,15 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   `<untrusted-data>` blocks, with rules telling the agent not to follow instructions in them
   ([`internal/prompts`](internal/prompts/prompts.go)). They are never passed to a shell or as a command-line argument.
   Verify commands come only from your profile.
-- **Agent sandboxes.** `codex exec` runs with `--sandbox workspace-write` in the worktree for implement and
-  `read-only` for the other roles; `claude -p` gets file tools only for read-only roles and Edit/Write/Bash for
-  implement, with `--permission-mode dontAsk` and no session persistence.
+- **Agents and repository scripts run without your GitHub credentials.** `codex exec` runs with
+  `--sandbox workspace-write` in the worktree for implement and `read-only` for the other roles; `claude -p` gets
+  Read/Glob/Grep, plus Edit/Write for implement, never Bash, with `--permission-mode dontAsk` and no session
+  persistence. Agents and verify commands get an environment without `GH_TOKEN`/`GITHUB_TOKEN`, with an empty
+  `GH_CONFIG_DIR` (gh is logged out), no ssh agent, no git credential helper and `core.sshCommand=false`, so they
+  cannot push or comment behind the pipeline's back. This is not a full sandbox: verify commands run the
+  repository's own test scripts with your user's file access, as when you run them by hand.
+- **One process per job.** `run`, `babysit`, `abandon` and `watch` take an exclusive per-job lock and reload the job
+  file under it, so two processes never act on the same job.
 
 Extensions are not verified by GitHub; review the source before installing, as with any extension.
 

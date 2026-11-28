@@ -30,6 +30,8 @@ All notable changes to this project are documented here. The format follows
   `watch.autoRun` starts jobs for new candidates.
 - Scan: any comment mentioning claiming or taking the issue counts as a claim; merged linked PRs and closing
   references exclude an issue; new issues wait out `watch.graceSeconds`.
+- Agents and verify commands run without GitHub credentials (no tokens, logged-out gh, no ssh agent or git
+  credential helper); Claude Code is not given Bash. Each job is guarded by a cross-process lock.
 - The `gh`/`git` allowlist gains exactly the write commands the pipeline uses; force-pushing needs
   `profile.forcePush` and is limited to `--force-with-lease` on the job's branch; protected branches, deletions and
   other remotes are refused.

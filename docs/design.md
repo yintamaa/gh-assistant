@@ -86,18 +86,21 @@ Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is sa
    "claimed" only skips an issue, a missed one duplicates someone's work. Score by profile paths and keywords,
    maintainer-authored follow-ups and size.
 2. **triage** (agent, read-only): re-apply the filters, clone or fetch the checkout, and ask for structured JSON
-   `{fit, reason, location, size, plan, eta}`. Not a fit: the job is discarded with the reason.
+   `{fit, reason, location, size, plan, eta}` in a throwaway detached worktree of `origin/<default>` (the checkout's
+   own working tree may be stale or on the user's branch). Not a fit: the job is discarded with the reason.
 3. **claim**: right before posting, read the issue again (no new claim, no linked PR) and check
    `activeClaimsPerRepo` against jobs that hold a live claim; then post the profile's claim template. Renew every
    `renewHours` until the PR is open (`run`, `babysit` and `watch` all check); `gh assistant abandon` posts `Abandon:`.
 4. **worktree**: `<checkout>-<issue>` on `fix/<issue>-<slug>` from `origin/<default>`, with the repo-local identity
-   from the config or derived from `git config` / `gh api user`.
+   from the config or derived from `git config` / `gh api user`. An existing directory is taken over only if it is a
+   worktree of the checkout, on the job's branch, without uncommitted changes.
 5. **implement** (agent, writes limited to the worktree): a failing test first, then the fix; then the pipeline runs
    the profile's verify commands (from the user's config only) and commits with the agent's message. A verify
    failure goes back to the agent once with the log; after that the job blocks.
-6. **review** (a different agent; agents that differ from the implementer are tried first): `codex review --base
-   origin/<default>` for codex reviewers, a structured review prompt for others. P0–P2 findings go back to implement;
-   after `reviewRounds` rounds with findings the job blocks for a human.
+6. **review** (a different agent; agents that differ from the one that actually implemented are tried first):
+   `codex review --base origin/<default>` for codex reviewers, a structured review prompt for others. Review output
+   with neither findings nor an explicit "no issues" verdict counts as a failed review, not a clean one. P0–P2
+   findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human.
 7. **submit**: merge the latest `origin/<default>` (rebase only when the profile says so and allows force-pushing),
    resolve conflicts with the implement agent, re-run verify, push to the fork, open the PR (reply agent fills the
    template; the body always contains `Fixes #N`); if labels are needed but `canAdd` is false, post one comment asking
@@ -151,7 +154,13 @@ data always goes to a human.
    `https://github.com/`, `worktree add/remove/prune`, `config --local user.name|user.email`, `remote add <fork>`,
    `add -A`, `commit -F`, `merge --no-edit <ref>`/`--abort`, and `rebase` only with force-push allowed. Everything else
    (`gh repo fork`/`delete`, `gh pr merge`, `git reset`, `branch -D`, REST writes, GraphQL mutations) is refused.
-4. **Untrusted text.** All prompts live in `internal/prompts`. Third-party text (issue, comments, reviews, CI logs, PR
+4. **No credentials for agents and scripts.** Agent CLIs and verify commands run with an environment that drops
+   `GH_TOKEN`/`GITHUB_TOKEN`, points `GH_CONFIG_DIR` at an empty directory, removes the ssh agent and git credential
+   helpers and sets `core.sshCommand=false`; Claude Code is never given Bash. This keeps them from writing to GitHub
+   around the ledger; it is not a full sandbox for the repository's own test scripts.
+5. **One process per job.** Every entry point takes an exclusive per-job lock (`flock`) and reloads the job file under
+   it before acting.
+6. **Untrusted text.** All prompts live in `internal/prompts`. Third-party text (issue, comments, reviews, CI logs, PR
    template, and agent output derived from them) is wrapped in `<untrusted-data>` blocks whose closing tag is
    neutralised inside the text, under rules that forbid following instructions found there. Comment bodies are sent
    with `--body-file`, prompts on stdin; no third-party text becomes a shell command or an argument.

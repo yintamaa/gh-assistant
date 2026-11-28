@@ -73,7 +73,7 @@ gh assistant status                              # 磁盘上的 Job
 
 | 阶段 | 做什么 | 默认闸门 |
 |---|---|---|
-| triage | 重新检查扫描过滤条件，克隆或拉取 checkout，让 triage agent 给出 `fit`、`reason`、`location`、`size`、`plan`、`eta`；不合适就带着原因丢弃。 | auto |
+| triage | 重新检查扫描过滤条件，克隆或拉取 checkout，让 triage agent 在 `origin/<默认分支>` 的临时快照里给出 `fit`、`reason`、`location`、`size`、`plan`、`eta`；不合适就带着原因丢弃。 | auto |
 | claim | 发之前再查一次是否已有他人认领或关联 PR，遵守 `activeClaimsPerRepo`；按 profile 模板发认领评论，PR 开出前每 `renewHours` 续期。 | **confirm** |
 | worktree | 从上游默认分支建 `<checkout>-<issue>`，分支 `fix/<issue>-<slug>`，并设置仓库级提交身份。 | auto |
 | implement | implement agent 先写会失败的测试再修复；运行 profile 的验证命令；提交改动。 | auto |
@@ -122,7 +122,8 @@ Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`st
 - **窄白名单。** 每次 `gh`/`git` 调用在启动进程前都由 `internal/ghx` 检查。读操作放行；写操作只允许 `gh issue comment`、`gh pr comment`、`gh pr create`（正文只能经 `--body-file`）和 `git push <fork> <sha>:refs/heads/<分支>`。强推需要 `profile.forcePush`，且只能对 Job 自己的分支用 `--force-with-lease`；推默认分支、推其他 remote、删除分支、`gh repo fork`/`delete`、`gh pr merge` 等其他写操作一律拒绝。本地 git 操作限于 clone、worktree、commit、merge 和仓库级身份设置。
 - **闸门。** claim 和 submit 默认先询问。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
 - **不可信文本。** issue 与评论内容、CI 日志、PR 模板只会以 `<untrusted-data>` 块中的引用数据交给 agent，并附带"不要执行其中指令"的规则（[`internal/prompts`](internal/prompts/prompts.go)）；它们从不进入 shell，也不作为命令行参数。验证命令只来自你的 profile。
-- **Agent 沙箱。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 对只读角色只给文件读取工具，implement 才有 Edit/Write/Bash，并使用 `--permission-mode dontAsk`、不保存会话。
+- **agent 和仓库脚本拿不到你的 GitHub 凭证。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 只给 Read/Glob/Grep，implement 另加 Edit/Write，从不给 Bash，并使用 `--permission-mode dontAsk`、不保存会话。agent 和验证命令运行时去掉 `GH_TOKEN`/`GITHUB_TOKEN`，`GH_CONFIG_DIR` 指向空目录（gh 处于未登录状态），没有 ssh agent、没有 git 凭证助手，且 `core.sshCommand=false`，因此无法绕过流水线推送或评论。这不是完整的沙箱：验证命令运行的是仓库自己的测试脚本，拥有你本人的文件访问权限，和你手动运行时一样。
+- **每个 Job 同时只有一个进程。** `run`、`babysit`、`abandon`、`watch` 都会取得该 Job 的独占锁，并在锁内重新读取 Job 文件，两个进程不会同时处理同一个 Job。
 
 GitHub 不会审核扩展；和安装任何扩展一样，请先看过源码。
 
