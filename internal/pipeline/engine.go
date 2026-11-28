@@ -18,6 +18,7 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/prompts"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
@@ -100,6 +101,8 @@ type jobCtx struct {
 	w githubWriter
 	// checkout is the local clone of the upstream.
 	checkout string
+	// issue caches the issue title and body for prompts (third-party text).
+	issue *prompts.Issue
 }
 
 func (e *Engine) policy(prof profiles.Profile, writes bool) ghx.Policy {

@@ -205,6 +205,11 @@ func TestEndToEndThroughMerge(t *testing.T) {
 	if got := gitRun(t, job.Worktree, "log", "-1", "--format=%an <%ae>|%s"); got != "Bot <bot@example.com>|fix: handle the bug" {
 		t.Fatalf("commit %q", got)
 	}
+	for _, p := range e.readAgents().Prompts {
+		if strings.Contains(p, "You are implementing") && !strings.Contains(p, "It breaks.") {
+			t.Fatal("implement prompt lacks the issue body")
+		}
+	}
 	roles := strings.Join(e.readAgents().Roles, ",")
 	if roles != "codex:triage,codex:implement,claude:review,claude:pr" {
 		t.Fatalf("roles %s", roles)

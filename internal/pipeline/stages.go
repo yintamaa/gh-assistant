@@ -21,8 +21,19 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
-func (jc *jobCtx) issueRef() prompts.Issue {
-	return prompts.Issue{Repo: jc.job.Upstream, Number: jc.job.Issue, Title: jc.job.Title}
+// issueFor returns the issue for prompts, reading the body once per run. A
+// read failure falls back to the title recorded at triage.
+func (e *Engine) issueFor(ctx context.Context, jc *jobCtx) prompts.Issue {
+	if jc.issue == nil {
+		is := prompts.Issue{Repo: jc.job.Upstream, Number: jc.job.Issue, Title: jc.job.Title}
+		if got, _, err := jc.gh.GetIssue(ctx, jc.job.Upstream, jc.job.Issue); err == nil {
+			is.Title, is.Body = got.Title, got.Body
+		} else {
+			jc.job.Note(e.now(), jc.job.Stage, "could not read the issue body: %v", err)
+		}
+		jc.issue = &is
+	}
+	return *jc.issue
 }
 
 func (jc *jobCtx) promptProfile() prompts.Profile {
@@ -133,6 +144,7 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 		return discard("%s", strings.Join(excluded, "; "))
 	}
 	job.Title = is.Title
+	jc.issue = &prompts.Issue{Repo: job.Upstream, Number: job.Issue, Title: is.Title, Body: is.Body}
 	if err := e.ensureCheckout(ctx, jc); err != nil {
 		return err
 	}
@@ -281,7 +293,7 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 	job := jc.job
 	var ans implementAnswer
 	for attempt := 1; ; attempt++ {
-		prompt := prompts.Implement(jc.issueRef(), jc.promptProfile(), ctxt)
+		prompt := prompts.Implement(e.issueFor(ctx, jc), jc.promptProfile(), ctxt)
 		if _, err := e.agent(ctx, jc, "implement", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ImplementSchema, Write: true}, &ans); err != nil {
 			return ans, err
 		}
@@ -445,8 +457,8 @@ func (e *Engine) runReview(ctx context.Context, jc *jobCtx, base string) ([]stat
 		job2.Executions = map[string]agents.Execution{"review": ex}
 		job2.Fallbacks = nil
 		var ans reviewAnswer
-		sub := &jobCtx{job: &job2, prof: jc.prof, gh: jc.gh, w: jc.w, checkout: jc.checkout}
-		if _, err := e.agent(ctx, sub, "review", agents.Task{Dir: job.Worktree, Prompt: prompts.Review(jc.issueRef(), jc.promptProfile(), diff), Schema: prompts.ReviewSchema}, &ans); err != nil {
+		sub := &jobCtx{job: &job2, prof: jc.prof, gh: jc.gh, w: jc.w, checkout: jc.checkout, issue: jc.issue}
+		if _, err := e.agent(ctx, sub, "review", agents.Task{Dir: job.Worktree, Prompt: prompts.Review(e.issueFor(ctx, jc), jc.promptProfile(), diff), Schema: prompts.ReviewSchema}, &ans); err != nil {
 			job.Attempts = job2.Attempts
 			lastErr = err
 			continue
@@ -633,7 +645,7 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 	stat, _ := jc.gh.CommitsAhead(ctx, job.Worktree, "origin/"+prof.DefaultBranch)
 	body := job.Summary
 	var ans prAnswer
-	if _, err := e.agent(ctx, jc, "reply", agents.Task{Dir: job.Worktree, Prompt: prompts.PRBody(jc.issueRef(), jc.promptProfile(), tmpl, job.Summary, stat), Schema: prompts.PRBodySchema}, &ans); err == nil {
+	if _, err := e.agent(ctx, jc, "reply", agents.Task{Dir: job.Worktree, Prompt: prompts.PRBody(e.issueFor(ctx, jc), jc.promptProfile(), tmpl, job.Summary, stat), Schema: prompts.PRBodySchema}, &ans); err == nil {
 		if strings.TrimSpace(ans.Title) != "" {
 			title = strings.TrimSpace(ans.Title)
 		}

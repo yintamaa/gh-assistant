@@ -202,7 +202,7 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 		texts[i] = c.text
 	}
 	var ans commentsAnswer
-	issue := jc.issueRef()
+	issue := e.issueFor(ctx, jc)
 	if _, err := e.agent(ctx, jc, "reply", agents.Task{Dir: job.Worktree, Prompt: prompts.Comments(issue, texts), Schema: prompts.CommentsSchema}, &ans); err != nil {
 		return err
 	}
