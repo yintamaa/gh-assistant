@@ -296,7 +296,8 @@ func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := []string{"review", "--base", base, "-c", "model=" + strconv.Quote(e.Model)}
+	// The reviewer never writes, whatever the user's codex defaults say.
+	args := []string{"review", "--base", base, "-c", "model=" + strconv.Quote(e.Model), "-c", `sandbox_mode="read-only"`}
 	if e.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(e.Effort))
 	}
