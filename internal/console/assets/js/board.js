@@ -54,7 +54,7 @@ function keepFocus(container, redraw) {
   if (!key) return;
   const next = [...container.querySelectorAll('[data-key]')].find((el) => el.getAttribute('data-key') === key);
   if (!next) return;
-  next.focus();
+  next.focus({ preventScroll: true });
   if (caret) next.setSelectionRange(caret[0], caret[1]);
 }
 
@@ -69,15 +69,19 @@ function stoppedCard(j, redraw, reload) {
   const running = Boolean(j.console && j.console.running);
   const busy = ui.busy[j.id];
   const note = ui.notes[j.id];
-  const act = async (fn, done) => {
+  // started says the server took the action; it then runs in the
+  // background, and the row's second line follows it from the job's
+  // console state (running, failed), so no note claims it succeeded.
+  const act = async (fn, started) => {
     // One action at a time per job, from the buttons and from Enter alike.
     if (ui.busy[j.id] || running) return;
     ui.busy[j.id] = true;
     ui.notes[j.id] = null;
     redraw();
+    let accepted = false;
     try {
       await fn();
-      ui.notes[j.id] = { text: done };
+      accepted = true;
       // Another card's open form and draft are not this action's to drop.
       if (ui.abandoning === j.id) {
         ui.abandoning = null;
@@ -92,12 +96,12 @@ function stoppedCard(j, redraw, reload) {
     } catch (err) {
       // The action's outcome stands; say the list may be behind and draw
       // the controls again from what is known.
-      const n = ui.notes[j.id];
+      const n = accepted ? { text: started } : ui.notes[j.id];
       ui.notes[j.id] = { text: `${n ? n.text + ' ' : ''}Could not refresh the board: ${err.message}`, bad: Boolean(n && n.bad) };
       redraw();
     }
   };
-  const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), 'Resumed. Confirm gates still wait for approval.');
+  const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), 'Resume started.');
   const parts = [rowLink(j)];
   if (ui.abandoning === j.id) {
     // The typed reason lives in ui.draft, so a redraw (a poll, a failed
@@ -110,7 +114,7 @@ function stoppedCard(j, redraw, reload) {
         compositionend: () => { ui.composing = false; if (ui.deferred) { ui.deferred = false; redraw(); } },
       } });
     const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.composing = false; ui.notes[j.id] = null; redraw(); };
-    const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandoning.');
+    const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandon started.');
     // Enter that picks an input-method candidate is not a submit.
     reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
     parts.push(h('div', { class: 'wrow-confirm' }, reason,
@@ -141,7 +145,7 @@ function section(l, jobs, redraw, reload) {
   let more = null;
   if (l.id === 'done' && !ui.allDone && jobs.length > DONE_LIMIT && ui.filter !== 'done') {
     shown = jobs.slice(0, DONE_LIMIT);
-    more = h('button', { class: 'more', type: 'button', on: { click: () => { ui.allDone = true; redraw(); } } }, `Show ${jobs.length - DONE_LIMIT} more`);
+    more = h('button', { class: 'more', type: 'button', 'data-key': 'show-more-done', on: { click: () => { ui.allDone = true; redraw(); } } }, `Show ${jobs.length - DONE_LIMIT} more`);
   }
   return h('section', { class: 'wsec', 'aria-label': l.label },
     h('div', { class: 'wsec-head' }, h('h2', null, l.label), h('span', { class: 'n' }, String(jobs.length))),
@@ -226,7 +230,7 @@ export async function renderBoard(root, ctx) {
         h('div', { class: 'panel empty' }, h('strong', null, `Nothing ${l.id === 'needs' ? 'needs you' : l.id === 'done' ? 'done yet' : l.label.toLowerCase()}`), scope.length ? 'Other states have jobs; choose All to see them.' : ''))));
     if (!sections.length) {
       sections.push(h('div', { class: 'panel empty' }, h('strong', null, 'No jobs match'), h('div', null, 'Nothing matches the repository and words chosen. ',
-        h('button', { class: 'btn small', type: 'button', on: { click: () => { ui.repo = ''; ui.query = ''; ui.filter = 'all'; search.value = ''; repoSelect.value = ''; drawList(); } } }, 'Clear filters'))));
+        h('button', { class: 'btn small', type: 'button', 'data-key': 'clear-filters', on: { click: () => { ui.repo = ''; ui.query = ''; ui.filter = 'all'; search.value = ''; repoSelect.value = ''; drawList(); } } }, 'Clear filters'))));
     }
     keepFocus(list, () => clear(list, sections));
   }

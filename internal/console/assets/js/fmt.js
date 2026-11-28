@@ -153,7 +153,10 @@ export function stateWord(j) {
   const s = j.prSummary;
   if (j.needsYou === 'stopped') return { text: 'Stopped', tone: 'bad' };
   if (j.needsYou) return { text: needsLabel(j), tone: 'needs' };
-  if (j.status === 'done') return { text: j.outcome === 'merged' ? 'Merged' : j.outcome ? j.outcome[0].toUpperCase() + j.outcome.slice(1) : 'Done', tone: 'ok' };
+  const outcome = j.outcome === 'merged' ? 'Merged' : j.outcome ? j.outcome[0].toUpperCase() + j.outcome.slice(1) : 'Done';
+  if (j.status === 'done') return { text: outcome, tone: 'ok' };
+  // The PR was merged or closed; only the done stage's cleanup is left.
+  if (j.stage === 'done' && j.status === 'active') return { text: `${outcome} · cleanup pending`, tone: j.outcome === 'merged' ? 'ok' : '' };
   if (j.status === 'discarded') return { text: 'Discarded', tone: '' };
   if (j.status === 'abandoned') return { text: 'Abandoned', tone: '' };
   if (j.console && j.console.running) return { text: `${j.console.action} running`, tone: '' };
@@ -182,7 +185,7 @@ export function mark(j) {
   if (j.needsYou === 'stopped') cls = 'stop i-alert';
   else if (l === 'needs') cls = 'needs';
   else if (l === 'waiting') cls = 'wait i-clock';
-  else if (j.status === 'done') cls = 'done i-check';
+  else if (j.status === 'done' || (j.stage === 'done' && j.outcome === 'merged')) cls = 'done i-check';
   else if (l === 'done') cls = 'off';
   else if (j.status === 'waiting' && !(j.console && j.console.running)) cls = 'idle';
   return h('span', { class: `mark ${cls}`, 'aria-hidden': 'true' });
