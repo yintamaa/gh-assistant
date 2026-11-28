@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - `gh assistant run <owner/repo>#<issue>` drives the contribution pipeline end to end: triage, claim, worktree,
@@ -60,5 +62,6 @@ All notable changes to this project are documented here. The format follows
 - Config at `~/.gh-assistant/config.json`, example profiles, release builds for darwin/linux amd64/arm64.
 - Write guard: no GitHub writes at all.
 
-[Unreleased]: https://github.com/yintamaa/gh-assistant/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/yintamaa/gh-assistant/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yintamaa/gh-assistant/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yintamaa/gh-assistant/releases/tag/v0.1.0

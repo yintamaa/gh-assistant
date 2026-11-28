@@ -9,8 +9,8 @@ beyond the standard library.
 
 [Chinese (zh-CN)](README.zh-CN.md) · [Design](docs/design.md)
 
-> Status: **phase 2 (unreleased).** The contribution pipeline (layer a) runs end to end behind per-stage gates;
-> claim and submit ask before writing. v0.1.0 is the read-only phase 1. See [Safety](#safety).
+> Status: **v0.2.0 (phase 2).** The contribution pipeline (layer a) runs end to end behind per-stage gates;
+> claim and submit ask before writing. See [Safety](#safety).
 
 ## Why
 
