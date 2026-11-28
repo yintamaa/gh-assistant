@@ -221,7 +221,8 @@ Security:
   compared.
 - **Reloading.** `watch` re-reads and validates the config before every scan or babysit pass. A valid edit applies
   from that pass (agent pools only to jobs created afterwards; existing jobs keep their pinned agents); an invalid
-  one is logged once per distinct error and the last good config stays in use. `identity` is read only at start.
+  one, an empty file or a deleted file is logged once per distinct error, the last good config stays in use and
+  `watch --once` exits non-zero. `identity` is read only at start.
 
 ## Safety
 

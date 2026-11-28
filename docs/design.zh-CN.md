@@ -85,6 +85,7 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 - 数据目录 `~/.gh-assistant/`（`$GH_ASSISTANT_HOME`）：`config.json`、`jobs/<repo>-<issue>.json`（阶段、状态与原因、固定的 Execution、triage 结论、认领、评审问题与轮次、PR、写意图、agent 尝试记录、事件）、`seen/<repo>.json`（扫描去重）、`logs/<job>/`（agent 与验证命令输出）、`watch.json`（由 `watch` 写入：每 15 秒一次心跳、最近一次扫描和 babysit 的时间、上次扫描的候选及排除原因、最近的错误）。Job 文件里还有 PR 最近一轮 babysit 看到的 CI 与评审摘要，以及待批准的闸门。
 - Job 文件原子写入（临时文件、fsync、rename）并带 schema 版本；更新版本写出的文件拒绝读取，不降级。
 - 进程重启后从记录的阶段继续：不重复认领、不重复开 PR。
+- `watch` 在每一轮扫描和每一轮 babysit（包括 autoRun Job 之间穿插的 babysit）之前重新读取并校验 `config.json`，整体替换：闸门、池（只影响之后创建的 Job）、profile、`repos`、限额和间隔从该轮起生效。一次扫描从头到尾使用它开始时的配置列出 issue。配置无法加载或校验失败、文件为空（编辑器尚未保存完）或文件已被删除时，继续使用上一份有效配置；每种错误在下一次成功加载前只记录一次（也写入 `watch.json`），并使 `watch --once` 以非零退出。`identity` 只在启动时解析，并与 `gh` 的登录账号核对。
 - 每个对外写操作先写意图记录，回读确认后才写回执（见第 8 节）。
 
 ## 8. 写保护

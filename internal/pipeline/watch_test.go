@@ -104,3 +104,40 @@ func TestWatchReloadKeepsLastGoodConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchReloadsBeforeBabysitAndDropsUnwatchedRepos(t *testing.T) {
+	e := newEnv(t, `, "watch": {"graceSeconds": 0}`)
+	unwatched := *e.cfg
+	unwatched.Config.Repos = []string{}
+	calls := 0
+	reload := func() (*config.Loaded, error) {
+		calls++
+		if calls == 1 {
+			return e.cfg, nil // before the scan
+		}
+		return &unwatched, nil // before the babysit pass
+	}
+	if err := e.eng.Watch(context.Background(), WatchOptions{Once: true, Reload: reload}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("reloaded %d times, want before the scan and before the babysit pass", calls)
+	}
+	st, _, _ := e.eng.Store.LoadWatch()
+	if len(st.Repos) != 0 || len(st.Candidates) != 0 {
+		t.Fatalf("status keeps an unwatched repository: repos %v, candidates %+v", st.Repos, st.Candidates)
+	}
+}
+
+func TestWatchOnceFailsWhenReloadFails(t *testing.T) {
+	e := newEnv(t, `, "watch": {"graceSeconds": 0}`)
+	reload := func() (*config.Loaded, error) { return nil, errors.New("decode config: unexpected EOF") }
+	err := e.eng.Watch(context.Background(), WatchOptions{Once: true, Reload: reload})
+	if err == nil || !strings.Contains(err.Error(), "failed in this pass") {
+		t.Fatalf("err=%v", err)
+	}
+	st, _, _ := e.eng.Store.LoadWatch()
+	if len(st.Candidates) != 1 || len(st.Errors) != 1 {
+		t.Fatalf("last good config not used or error not logged once: %+v", st)
+	}
+}

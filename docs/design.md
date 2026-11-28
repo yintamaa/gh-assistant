@@ -156,11 +156,12 @@ data always goes to a human.
 - Job files are written atomically (temp file, fsync, rename) with a schema version; files from a newer version are
   refused, not downgraded.
 - A restarted process resumes from the recorded stage: no duplicate claims, no duplicate PRs.
-- `watch` re-reads and validates `config.json` before every scan or babysit pass and swaps it in whole: gates, pools
-  (for jobs created afterwards), profiles, `repos`, limits and intervals change from the next pass. A config that
-  fails to load or validate, or a file that has disappeared, keeps the last good config; each distinct error is
-  logged once (also to `watch.json`) until a load succeeds. `identity` is resolved and checked against `gh` only at
-  start.
+- `watch` re-reads and validates `config.json` before every scan and every babysit pass (including those between
+  autoRun jobs) and swaps it in whole: gates, pools (for jobs created afterwards), profiles, `repos`, limits and
+  intervals change from that pass. One scan lists issues with the config it started with. A config that fails to
+  load or validate, an empty file (an editor halfway through saving) or a file that has disappeared keeps the last
+  good config; each distinct error is logged once (also to `watch.json`) until a load succeeds, and makes
+  `watch --once` exit non-zero. `identity` is resolved and checked against `gh` only at start.
 - Every external write records an intent first and a receipt after a read-back confirms it (section 8).
 
 ## 8. Write guard

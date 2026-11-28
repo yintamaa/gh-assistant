@@ -154,7 +154,7 @@ gh assistant serve --open
   ```
 
   `maxAgeHours`（默认 6，`0` 表示关闭）限定 `watch` 把哪些 issue 当作新 issue 报告：较新的 issue 被关闭后，更早的 issue 会滑进列表窗口，不应被误判为新 issue；`scan` 仍会列出它们并标记 `~`，`run` 也仍然接受。`skipScopes`（默认为空）排除标题形如 Conventional Commit、且 scope（按 `,` 和 `/` 拆分）属于你不参与的领域的 issue，例如 `feat(web/chat): ...`。`batchSize` 和 `batchMinutes`（默认 15 分钟内 3 个，`batchSize: 0` 表示关闭）排除同一作者批量开出的 issue，这类 issue 通常是计划内的工作；只在一次扫描读到的 issue 之间比较。
-- **重新加载。** `watch` 在每一轮扫描或 babysit 之前重新读取并校验配置。有效的修改从该轮起生效（agent 池只影响之后创建的 Job，已有 Job 保留固定的 agent）；无效的修改每种错误只记录一次，并继续使用上一份有效配置。`identity` 只在启动时读取。
+- **重新加载。** `watch` 在每一轮扫描或 babysit 之前重新读取并校验配置。有效的修改从该轮起生效（agent 池只影响之后创建的 Job，已有 Job 保留固定的 agent）；配置无效、文件为空或被删除时，每种错误只记录一次，继续使用上一份有效配置，`watch --once` 以非零退出。`identity` 只在启动时读取。
 
 ## 安全
 

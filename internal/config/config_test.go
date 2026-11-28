@@ -160,3 +160,19 @@ func TestGates(t *testing.T) {
 		t.Fatalf("watch defaults %+v", l.Config.Watch)
 	}
 }
+
+func TestParseErrorsAreStable(t *testing.T) {
+	data := []byte(`{"agents": {"zeta": "x", "alpha": "y"}, "gates": {"submit": "maybe", "claim": "never", "babysit": "sometimes"}}`)
+	_, first := Parse(data)
+	if first == nil {
+		t.Fatal("invalid config accepted")
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := Parse(data); err == nil || err.Error() != first.Error() {
+			t.Fatalf("error text changed between parses:\n%v\n%v", first, err)
+		}
+	}
+	if !strings.Contains(first.Error(), "agents.alpha") || strings.Index(first.Error(), "gates.babysit") > strings.Index(first.Error(), "gates.submit") {
+		t.Fatalf("errors not in key order: %v", first)
+	}
+}

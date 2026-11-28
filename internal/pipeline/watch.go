@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,6 +48,8 @@ func (o *WatchOptions) reload(e *Engine) {
 	}
 	l, err := o.Reload()
 	if err != nil {
+		// Counted every time, so `watch --once` exits non-zero; logged once.
+		o.failures++
 		msg := fmt.Sprintf("watch: config reload failed, keeping the last good config: %v", err)
 		if o.warned == nil {
 			o.warned = map[string]bool{}
@@ -146,6 +149,19 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 	describe := func(st *state.WatchStatus) {
 		st.Repos, st.AutoRun = e.Cfg.Config.Repos, e.Cfg.Config.Watch.AutoRun
 		st.ScanSeconds, st.BabysitSeconds = int(scanEvery/time.Second), int(babysitEvery/time.Second)
+		// Candidates of repositories no longer watched would never be
+		// replaced by a scan.
+		watched := map[string]bool{}
+		for _, r := range st.Repos {
+			watched[r] = true
+		}
+		kept := st.Candidates[:0]
+		for _, c := range st.Candidates {
+			if watched[c.Repo] {
+				kept = append(kept, c)
+			}
+		}
+		st.Candidates = kept
 	}
 	describe(&status.st)
 	if err := os.MkdirAll(e.Store.Dir, 0o700); err != nil {
@@ -176,9 +192,19 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 		close(beat)
 		status.update(func(st *state.WatchStatus) { st.StoppedAt = time.Now().UTC() })
 	}()
+	// reload picks up config edits made since the last pass. It runs
+	// before every scan and every babysit pass, including the babysit passes
+	// between autoRun jobs.
+	reload := func() {
+		opt.reload(e)
+		scanEvery, babysitEvery = e.intervals()
+		status.update(describe)
+	}
 	var lastScan, lastBabysit time.Time
 	babysitIfDue := func() {
-		if now := time.Now(); lastBabysit.IsZero() || now.Sub(lastBabysit) >= babysitEvery {
+		if lastBabysit.IsZero() || time.Since(lastBabysit) >= babysitEvery {
+			reload()
+			now := time.Now()
 			lastBabysit = now
 			e.babysitOnce(ctx, &opt)
 			status.update(func(st *state.WatchStatus) { st.LastBabysit = now.UTC() })
@@ -187,13 +213,9 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 	opt.afterJob = babysitIfDue
 	for {
 		opt.failures = 0
-		if now := time.Now(); lastScan.IsZero() || now.Sub(lastScan) >= scanEvery || now.Sub(lastBabysit) >= babysitEvery {
-			// A pass is due: pick up config edits made since the last one.
-			opt.reload(e)
-			scanEvery, babysitEvery = e.intervals()
-			status.update(describe)
-		}
-		if now := time.Now(); lastScan.IsZero() || now.Sub(lastScan) >= scanEvery {
+		if lastScan.IsZero() || time.Since(lastScan) >= scanEvery {
+			reload()
+			now := time.Now()
 			lastScan = now
 			e.scanOnce(ctx, &opt)
 			status.update(func(st *state.WatchStatus) { st.LastScan = now.UTC() })
@@ -214,19 +236,22 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 }
 
 func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
+	// The listing uses the config of this pass throughout; a babysit pass
+	// between autoRun jobs may reload e.Cfg, and jobs run with the new one.
+	cfg := e.Cfg
 	reader := ghx.NewClient(e.Runner)
 	jobs, _ := e.Store.List()
 	have := map[string]bool{}
 	for _, j := range jobs {
 		have[j.ID] = true
 	}
-	limit := e.Cfg.Config.Limits.ScanIssues
+	limit := cfg.Config.Limits.ScanIssues
 	if limit <= 0 {
 		limit = 100
 	}
-	grace := time.Duration(e.Cfg.Config.Watch.GraceSeconds) * time.Second
-	for _, repo := range e.Cfg.Config.Repos {
-		prof := e.Cfg.Profiles[repo]
+	grace := time.Duration(cfg.Config.Watch.GraceSeconds) * time.Second
+	for _, repo := range cfg.Config.Repos {
+		prof := cfg.Profiles[repo]
 		issues, err := reader.OpenIssues(ctx, prof.Upstream, limit)
 		if err != nil {
 			opt.fail(e, "watch: scan %s: %v", repo, err)
@@ -262,7 +287,9 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				continue
 			}
 			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
-			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
+			// autoRun and repos are read from the current config, which a
+			// babysit pass between jobs may have reloaded.
+			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil && slices.Contains(e.Cfg.Config.Repos, repo) {
 				job, err := opt.NewJob(ctx, repo, c.Number)
 				if err != nil {
 					// Not marked seen: the next scan retries it.

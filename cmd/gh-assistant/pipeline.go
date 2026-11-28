@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -314,14 +315,18 @@ func (a *app) watch(ctx context.Context, args []string) error {
 		NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {
 			return a.newJob(ctx, eng.Cfg, plan.Target{Repo: repo, Issue: issue})
 		},
-		Reload: func() (*config.Loaded, error) { return reloadConfig(path, cfg.Exists) },
+		Reload: func() (*config.Loaded, error) { return reloadConfig(path, eng.Cfg.Exists) },
 	})
 }
 
-// reloadConfig re-reads the config for a running watch. A config file that
-// existed at start and is gone now is an error rather than a silent switch to
-// the defaults, which bind no repositories.
+// reloadConfig re-reads the config for a running watch. existed tells
+// whether the config in use was read from a file. A file that is gone, or
+// that is empty (an editor may be halfway through saving it), is an error
+// rather than a silent switch to the defaults, which bind no repositories.
 func reloadConfig(path string, existed bool) (*config.Loaded, error) {
+	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("%s is empty", path)
+	}
 	l, err := config.Load(path)
 	if err != nil {
 		return nil, err

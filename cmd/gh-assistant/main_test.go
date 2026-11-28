@@ -154,6 +154,7 @@ func TestReloadConfig(t *testing.T) {
 		{name: "valid", content: &good, existed: true, repos: 1},
 		{name: "invalid", content: strp(`{"gates": {"claim": "maybe"}}`), existed: true, wantErr: "must be auto, confirm or off"},
 		{name: "deleted", existed: true, wantErr: "no longer exists"},
+		{name: "empty", content: strp(" \n"), existed: true, wantErr: "is empty"},
 		{name: "never existed", existed: false},
 	}
 	for _, tt := range tests {
