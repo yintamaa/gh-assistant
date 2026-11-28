@@ -194,7 +194,8 @@ func (a *app) babysit(ctx context.Context, args []string) error {
 			fmt.Fprintln(a.stderr, "warning:", e)
 		}
 		for _, j := range all {
-			if (j.Stage == "babysit" || j.Stage == "done") && !j.Terminal() {
+			// Blocked jobs wait for a person; resume one by naming it.
+			if !j.Terminal() && j.Status != state.StatusBlocked {
 				jobs = append(jobs, j)
 			}
 		}
@@ -215,6 +216,12 @@ func (a *app) babysit(ctx context.Context, args []string) error {
 	for i := range jobs {
 		job := &jobs[i]
 		if job.Stage != "babysit" && job.Stage != "done" {
+			// Not at babysit yet: only keep a live claim from going stale.
+			if job.HoldsClaim() {
+				if err := eng.Maintain(ctx, job); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", job.ID, err))
+				}
+			}
 			fmt.Fprintf(a.stdout, "%s is at stage %s; use `gh assistant run` to continue it\n", job.ID, job.Stage)
 			continue
 		}

@@ -1110,8 +1110,49 @@ func TestVerifyThatRewritesTrackedFilesIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	job = e.reload(job)
-	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "modified tracked files") || len(e.readWorld().PRs) != 0 {
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "modified files that will be committed") || len(e.readWorld().PRs) != 0 {
 		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestVerifyThatRewritesNewFilesIsRejected(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.cfg.Profiles["demo"]
+	// The agent creates fix.txt (untracked); verify rewrites it and fails.
+	p.Verify = []string{"echo formatted > fix.txt; exit 1"}
+	e.cfg.Profiles["demo"] = p
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "modified files that will be committed") || e.readAgents().ImplementCalls != 1 {
+		t.Fatalf("status=%s reason=%s implement=%d", job.Status, job.Reason, e.readAgents().ImplementCalls)
+	}
+}
+
+func TestOrganizationForkIsRefusedOnResume(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	job.ForkOwner = "some-org" // persisted by an older run
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "pushed to some-org's fork") {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+	if _, err := exec.Command("git", "-C", e.fork, "rev-parse", "--verify", "refs/heads/"+job.Branch).Output(); err == nil {
+		t.Fatal("pushed")
 	}
 }
 

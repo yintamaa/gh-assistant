@@ -86,7 +86,9 @@ func (c *Client) AddRemote(ctx context.Context, dir, name, url string) error {
 // are left alone.
 func (c *Client) Commit(ctx context.Context, dir, message string, paths []string) error {
 	if len(paths) > 0 {
-		if _, err := c.git(ctx, dir, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
+		// Literal pathspecs: a name like "page[1].js" must not also match
+		// "page1.js".
+		if _, err := c.git(ctx, dir, append([]string{"--literal-pathspecs", "add", "-A", "--"}, paths...)...); err != nil {
 			return err
 		}
 	}

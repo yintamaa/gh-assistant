@@ -191,6 +191,7 @@ func TestPipelineWriteShapes(t *testing.T) {
 		{"git", "remote", "add", "fork", "git@github.com:me/demo.git"},
 		{"git", "commit", "-F", "/tmp/msg"},
 		{"git", "add", "-A", "--", "src/a.go", "docs/b.md"},
+		{"git", "--literal-pathspecs", "add", "-A", "--", "page[1].js"},
 		{"git", "merge", "--no-edit", "origin/main"},
 		{"git", "clone", "https://github.com/example/demo.git", "/w/example/demo"},
 	}
@@ -216,6 +217,7 @@ func TestPipelineWriteShapes(t *testing.T) {
 		{"git", "remote", "set-url", "fork", "x"},
 		{"git", "commit", "--amend", "-F", "/m"},
 		{"git", "add", "-A"},
+		{"git", "--literal-pathspecs", "commit", "-F", "/m"},
 		{"git", "add", "-A", "--", ":(top)"},
 		{"git", "reset", "--hard", "HEAD~1"},
 		{"git", "branch", "-D", "fix/1"},

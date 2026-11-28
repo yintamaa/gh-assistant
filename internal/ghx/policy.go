@@ -216,6 +216,12 @@ func checkLocalGit(args []string, p Policy, refuse func(string) error) error {
 	if len(args) == 0 {
 		return refuse("not a local git operation")
 	}
+	if args[0] == "--literal-pathspecs" {
+		if withIdentity || len(args) < 2 || args[1] != "add" {
+			return refuse("--literal-pathspecs is only allowed for add")
+		}
+		args = args[1:]
+	}
 	if withIdentity && args[0] != "commit" && args[0] != "merge" && args[0] != "rebase" {
 		return refuse("an identity prefix is only allowed on commit, merge and rebase")
 	}

@@ -303,18 +303,31 @@ func (c *Client) CommitStatuses(ctx context.Context, repo, ref string) ([]CheckR
 	if !validBranch(ref) && !shaRe.MatchString(ref) {
 		return nil, fmt.Errorf("invalid ref %q", ref)
 	}
-	var resp struct {
-		Statuses []struct {
-			Context   string `json:"context"`
-			State     string `json:"state"`
-			TargetURL string `json:"target_url"`
-		} `json:"statuses"`
+	type status struct {
+		Context   string `json:"context"`
+		State     string `json:"state"`
+		TargetURL string `json:"target_url"`
 	}
-	if err := c.getJSON(ctx, fmt.Sprintf("repos/%s/%s/commits/%s/status?per_page=100", owner, name, ref), &resp); err != nil {
+	endpoint := fmt.Sprintf("repos/%s/%s/commits/%s/status?per_page=100", owner, name, ref)
+	data, err := c.runner.Run(ctx, "", "gh", "api", "--paginate", endpoint)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]CheckRun, 0, len(resp.Statuses))
-	for _, st := range resp.Statuses {
+	var all []status
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	for {
+		var page struct {
+			Statuses []status `json:"statuses"`
+		}
+		if err := dec.Decode(&page); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", endpoint, err)
+		}
+		all = append(all, page.Statuses...)
+	}
+	out := make([]CheckRun, 0, len(all))
+	for _, st := range all {
 		cr := CheckRun{Name: st.Context, Status: "completed", Conclusion: st.State, DetailsURL: st.TargetURL, HeadSHA: ref}
 		if st.State == "pending" {
 			cr.Status = "in_progress"

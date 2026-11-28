@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -485,9 +487,19 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 	// Tracked content must be the same after verify: a command that
 	// regenerates or formats files would otherwise pass on content that is
 	// not what gets committed and pushed.
-	trackedBefore, err := jc.gh.TrackedDiff(ctx, job.Worktree)
+	contentBefore, err := e.snapshotContent(ctx, jc)
 	if err != nil {
 		return "", err
+	}
+	changedContent := func() error {
+		after, err := e.snapshotContent(ctx, jc)
+		if err != nil {
+			return err
+		}
+		if after.changedSince(contentBefore) {
+			return block("the verify commands modified files that will be committed; make them check-only (for example a formatter's --check mode)")
+		}
+		return nil
 	}
 	defer func() {
 		_, after, err := jc.gh.Status(ctx, job.Worktree)
@@ -530,15 +542,67 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 		err := cmd.Run()
 		cancel()
 		if err != nil {
+			if cerr := changedContent(); cerr != nil {
+				return "", cerr
+			}
 			return "$ " + cmdline + "\n" + tail.String(), fmt.Errorf("%q failed: %v (log %s)", cmdline, err, log)
 		}
 	}
-	if trackedAfter, err := jc.gh.TrackedDiff(ctx, job.Worktree); err != nil {
+	if err := changedContent(); err != nil {
 		return "", err
-	} else if trackedAfter != trackedBefore {
-		return "", block("the verify commands modified tracked files; make them check-only (for example a formatter's --check mode)")
 	}
 	return "", nil
+}
+
+// contentSnapshot records what a commit would contain: the diff of tracked
+// files and a hash of every untracked file that is not verify output (the
+// agent's new files).
+type contentSnapshot struct {
+	diff  string
+	files map[string]string
+}
+
+func (e *Engine) snapshotContent(ctx context.Context, jc *jobCtx) (contentSnapshot, error) {
+	snap := contentSnapshot{files: map[string]string{}}
+	diff, err := jc.gh.TrackedDiff(ctx, jc.job.Worktree)
+	if err != nil {
+		return snap, err
+	}
+	snap.diff = diff
+	_, untracked, err := jc.gh.Status(ctx, jc.job.Worktree)
+	if err != nil {
+		return snap, err
+	}
+	artifact := map[string]bool{}
+	for _, a := range jc.job.Artifacts {
+		artifact[a] = true
+	}
+	for _, u := range untracked {
+		if artifact[u] {
+			continue
+		}
+		h := sha256.New()
+		if f, err := os.Open(filepath.Join(jc.job.Worktree, u)); err == nil {
+			_, _ = io.Copy(h, io.LimitReader(f, 16<<20))
+			f.Close()
+		}
+		snap.files[u] = hex.EncodeToString(h.Sum(nil))
+	}
+	return snap, nil
+}
+
+// changedSince reports whether content that existed in before was modified
+// or removed. Files that appeared since are verify output, not changes.
+func (after contentSnapshot) changedSince(before contentSnapshot) bool {
+	if after.diff != before.diff {
+		return true
+	}
+	for path, hash := range before.files {
+		if after.files[path] != hash {
+			return true
+		}
+	}
+	return false
 }
 
 type reviewAnswer struct {
@@ -735,6 +799,16 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 		if err != nil {
 			return err
 		}
+		// Either nothing to merge, or a merge whose first parent is the
+		// reviewed commit; anything else (a commit made meanwhile) is
+		// reviewed again.
+		if merged != job.ReviewedSHA {
+			if first, _ := jc.gh.RevParse(ctx, job.Worktree, "HEAD^1"); first != job.ReviewedSHA {
+				job.Stage = "review"
+				job.Note(e.now(), "submit", "HEAD %s is not a merge of the reviewed commit; reviewing again", short(merged))
+				return nil
+			}
+		}
 		if out, err := e.verify(ctx, jc); err != nil {
 			return block("verify fails after merging %s: %v\n%s", prof.DefaultBranch, err, out)
 		}
@@ -843,21 +917,23 @@ func (e *Engine) checkForkParent(ctx context.Context, jc *jobCtx) error {
 var ownerFromURLRe = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/`)
 
 func (e *Engine) setForkOwner(jc *jobCtx) error {
-	if jc.job.ForkOwner != "" {
-		return nil
-	}
+	// Derived from the current profile and account on every call, and stored
+	// only once it is valid, so a stale or rejected value is never reused.
+	owner := e.Identity.Login
 	if m := ownerFromURLRe.FindStringSubmatch(jc.prof.ForkURL(e.Identity.Login)); m != nil {
-		jc.job.ForkOwner = m[1]
-	} else {
-		jc.job.ForkOwner = e.Identity.Login
+		owner = m[1]
 	}
-	if jc.job.ForkOwner == "" {
+	if owner == "" {
 		return block("cannot tell the fork owner; set profile.fork")
 	}
 	// gh pr create --head <owner>:<branch> only supports a user as owner.
-	if e.Identity.Login != "" && !strings.EqualFold(jc.job.ForkOwner, e.Identity.Login) {
-		return block("fork owner %s is not your account %s; forks owned by organizations are not supported yet", jc.job.ForkOwner, e.Identity.Login)
+	if e.Identity.Login == "" || !strings.EqualFold(owner, e.Identity.Login) {
+		return block("fork owner %s is not your account %s; forks owned by organizations are not supported yet", owner, e.Identity.Login)
 	}
+	if jc.job.ForkOwner != "" && !strings.EqualFold(jc.job.ForkOwner, owner) {
+		return block("this job pushed to %s's fork but the profile now points at %s's; restore the profile or abandon the job", jc.job.ForkOwner, owner)
+	}
+	jc.job.ForkOwner = owner
 	return nil
 }
 
