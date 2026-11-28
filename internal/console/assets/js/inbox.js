@@ -2,7 +2,7 @@
 // stopped for a person.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
-import { ago, statusChip, needsLabel, track, ref, timeEl } from './fmt.js';
+import { ago, statusChip, needsLabel, track, ref, timeEl, mark } from './fmt.js';
 
 const KIND_WORDS = {
   'issue-comment': 'Claim comment',
@@ -21,16 +21,20 @@ function itemsOf(data) {
 }
 
 function listItem(j, selected, select) {
-  const sub = j.needsYou === 'gate' && j.gate ? KIND_WORDS[j.gate.kind] : j.reason;
+  const word = j.needsYou === 'gate' && j.gate ? KIND_WORDS[j.gate.kind] : needsLabel(j);
+  const sub = j.needsYou === 'gate' ? `${ref(j)} · ${ago(j.updatedAt)}` : j.reason || ref(j);
   return h('button', { class: 'list-item', type: 'button', 'aria-current': selected ? 'true' : 'false', on: { click: () => select(j.id) } },
-    h('div', { class: 'li-top' }, h('span', { class: 'mono' }, ref(j)), h('span', { class: 'faint small' }, ago(j.updatedAt)), statusChip(j)),
-    h('div', { class: 'li-title' }, j.title || j.id),
-    h('div', { class: 'li-sub' }, sub || needsLabel(j)));
+    mark(j),
+    h('div', { class: 'li-main' },
+      h('div', { class: 'li-title' }, j.title || j.id),
+      h('div', { class: `li-state ${j.needsYou === 'stopped' ? 'bad' : ''}` }, word),
+      h('div', { class: 'li-sub', title: sub }, sub)));
 }
 
 function header(j) {
   return h('div', { class: 'detail-head' },
     h('div', { class: 'eyebrow' },
+      statusChip(j),
       h('span', { class: 'mono' }, j.upstream),
       j.issueURL ? h('a', { href: j.issueURL }, `issue #${j.issue}`) : h('span', null, `issue #${j.issue}`),
       j.prURL ? h('a', { href: j.prURL }, `PR #${j.pr}`) : null,
@@ -126,7 +130,7 @@ function gateDetail(j, redraw) {
       state.rejecting = null;
       state.message = { text: `Rejected. ${j.repo}#${j.issue} is stopped; nothing was written to GitHub.` };
     }, redraw);
-    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.rejecting = null; redraw(); } });
+    reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.rejecting = null; redraw(); } });
     parts.push(h('div', { class: 'confirm-row' },
       h('label', { class: 'field' }, h('span', null, 'Reject and stop the job. Nothing is written to GitHub.'), reason),
       h('button', { class: 'btn danger', type: 'button', on: { click: submit } }, 'Reject'),
@@ -162,7 +166,7 @@ function stoppedDetail(j, redraw) {
       state.abandoning = null;
       state.message = { text: `Abandoning ${j.repo}#${j.issue}.` };
     }, redraw);
-    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.abandoning = null; redraw(); } });
+    reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') { state.abandoning = null; redraw(); } });
     parts.push(h('div', { class: 'confirm-row' },
       h('label', { class: 'field' }, h('span', null, 'Abandon the job. If a claim is live, "Abandon: <reason>" is posted on the issue.'), reason),
       h('button', { class: 'btn danger', type: 'button', on: { click: submit } }, 'Abandon'),

@@ -192,6 +192,10 @@ type jobView struct {
 	CreatedAt time.Time        `json:"createdAt"`
 	UpdatedAt time.Time        `json:"updatedAt"`
 	Console   *runView         `json:"console,omitempty"`
+	Latest    *state.Event     `json:"latest,omitempty"` // the newest event, a board row's second line
+	// PRSettled: babysitting a pull request that has nothing left for the
+	// agent, so the board files it under waiting on maintainers.
+	PRSettled bool `json:"prSettled,omitempty"`
 }
 
 // Columns of the board, in order.
@@ -226,6 +230,11 @@ func (s *Server) view(j *state.Job) jobView {
 	}
 	if j.Babysit != nil {
 		v.PRSummary = j.Babysit.PR
+		v.PRSettled = j.Stage == "babysit" && j.Status == state.StatusActive && prSettled(j)
+	}
+	if n := len(j.Events); n > 0 {
+		e := j.Events[n-1]
+		v.Latest = &e
 	}
 	if g := pipeline.PendingGate(j); g != nil {
 		v.NeedsYou = "gate"
@@ -239,6 +248,43 @@ func (s *Server) view(j *state.Job) jobView {
 		v.NeedsYou = "stopped"
 	}
 	return v
+}
+
+// prSettled says a babysat pull request has nothing left for the agent
+// until a maintainer acts: the last pass read an open PR whose checks all
+// passed, that GitHub calls mergeable and where no review asks for changes,
+// and that pass is still the latest word on it:
+//   - it finished (a pass records the summary when it starts and LastCheck
+//     when it ends, so one that failed part way leaves LastCheck behind);
+//   - nothing was pushed since the checks were read (a fix pushed in reply
+//     to a comment has checks of its own still to run);
+//   - no babysit run failed since it (engine.settle notes "error: …"; a
+//     pass that failed before reading the PR leaves the old summary).
+func prSettled(j *state.Job) bool {
+	b := j.Babysit
+	if b == nil || b.PR == nil {
+		return false
+	}
+	p := b.PR
+	if p.State != "OPEN" || !p.ChecksRead || p.ChecksFailed != 0 || p.ChecksPending != 0 ||
+		p.ReviewDecision == "CHANGES_REQUESTED" || p.Mergeable != "MERGEABLE" || b.LastCheck.Before(p.CheckedAt) {
+		return false
+	}
+	for _, in := range j.Intents {
+		if in.Kind == "push" && !in.CreatedAt.Before(p.CheckedAt) {
+			return false
+		}
+	}
+	for i := len(j.Events) - 1; i >= 0; i-- {
+		e := j.Events[i]
+		if e.At.Before(p.CheckedAt) {
+			break
+		}
+		if e.Stage == "babysit" && strings.HasPrefix(e.Message, "error: ") {
+			return false
+		}
+	}
+	return true
 }
 
 type overviewView struct {

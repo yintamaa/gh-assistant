@@ -217,12 +217,23 @@ reported, not waited for. Config edits go through `config.Update`, which takes a
 file, applies the edit only if the file is still at the version the page loaded, validates the result with the
 config parser and writes it atomically.
 
-- **Pages.** Board (jobs by repository and stage), Needs you (pending gates with their text: approve, edit then
+- **Pages.** Board (one row per job, grouped into needs you, in progress, waiting on maintainers and done; stopped
+  jobs resume or abandon in place), Needs you (pending gates with their text: approve, edit then
   approve, reject; stopped jobs: resume, abandon), job detail (timeline, pinned Executions, findings, write ledger,
   log tails), Repos (gates, `activeClaimsPerRepo`, scan hints, verify commands and claim template of a profile; the
   read-only bind draft, saved on confirm), Agents (CLIs, catalogs, role pools checked by the parser and the
   catalogs), Watch (heartbeat, last scan, candidates and skip reasons). The page polls the JSON API every 4 s while
   visible.
+- **Board sections.** A job is in *Needs you* when it has a pending gate or is stopped for a person (the count in the
+  sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR and the last
+  babysit pass finished with every check read and passed (none pending), no requested changes, GitHub calling it
+  mergeable, and nothing pushed or failed since (`prSettled` in the job view); *In progress* otherwise: a PR not read
+  yet, a failed pass, a fix pushed after the checks, running or failing checks, requested changes, conflicts or
+  mergeability still being computed may still need the agent. The sections come from one function
+  (`lane` in `assets/js/fmt.js`), so the chips, sections and counts agree. State is shown by shape as well as
+  color: a ringed dot needs you, a turning arc is at work, a clock waits on others, a check is done, an alert is
+  stopped. The visual language (neutral surfaces, hairline strokes, 14 px card radius, these state colors) follows
+  the design system of Persona, an MIT-licensed agent app.
 - **Approval binds to the text.** The page sends the gate's token (a digest of its stage, kind, text and preparation
   time). Under the job's lock the engine approves only a gate with that token; if it was prepared again meanwhile,
   nothing is approved, and the run stops before doing anything if the approved stage is not the first one it reaches

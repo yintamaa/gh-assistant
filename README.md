@@ -116,10 +116,12 @@ gh assistant serve --open
 # gh-assistant console: http://127.0.0.1:7777/?token=…
 ```
 
-![Board: jobs by repository and stage](docs/images/console-board.png)
+![Board: jobs grouped by what they wait for](docs/images/console-board.png)
 
-- **Board.** Jobs grouped by repository, one column per stage, with the gate state, the PR with its checks and
-  review decision, and a "needs you" label on anything waiting for you.
+- **Board.** Every job as one row, grouped by what it waits for: *Needs you* (gates to approve, and stopped jobs with
+  *Resume* and *Abandon* in place), *In progress*, *Waiting on maintainers* (open PRs with nothing left for the agent)
+  and *Done*. Each row shows the state, the issue and PR, and the latest event or the text a gate will post; filter by
+  state, repository or words.
 - **Needs you.** Every pending confirm gate with the exact text it will write: the claim comment, the PR title and
   description, or a babysit reply. *Approve* posts it through the writer and runs the job on, as `run` would, until
   the next gate. *Edit text* lets you change it first; the edited text is what gets posted. *Reject* stops the job

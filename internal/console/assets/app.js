@@ -1,7 +1,7 @@
 // gh-assistant console: shell, routing and polling. Views live in js/.
 import { h, clear } from './js/dom.js';
 import * as api from './js/api.js';
-import { ago } from './js/fmt.js';
+import { ago, icon } from './js/fmt.js';
 import { renderBoard } from './js/board.js';
 import { renderInbox } from './js/inbox.js';
 import { renderJob } from './js/job.js';
@@ -12,11 +12,11 @@ import { renderWatch } from './js/watch.js';
 const POLL_MS = 4000;
 
 const routes = [
-  { id: 'board', path: '#/board', label: 'Board', title: 'Board', render: renderBoard, live: true },
-  { id: 'inbox', path: '#/inbox', label: 'Needs you', title: 'Needs you', render: renderInbox, live: true },
-  { id: 'repos', path: '#/repos', label: 'Repos', title: 'Repositories', render: renderRepos, live: false },
-  { id: 'agents', path: '#/agents', label: 'Agents', title: 'Agents', render: renderAgents, live: false },
-  { id: 'watch', path: '#/watch', label: 'Watch', title: 'Watch', render: renderWatch, live: true },
+  { id: 'board', path: '#/board', label: 'Board', icon: 'board', title: 'Board', render: renderBoard, live: true },
+  { id: 'inbox', path: '#/inbox', label: 'Needs you', icon: 'inbox', title: 'Needs you', render: renderInbox, live: true },
+  { id: 'repos', path: '#/repos', label: 'Repos', icon: 'repo', title: 'Repositories', render: renderRepos, live: false },
+  { id: 'agents', path: '#/agents', label: 'Agents', icon: 'agent', title: 'Agents', render: renderAgents, live: false },
+  { id: 'watch', path: '#/watch', label: 'Watch', icon: 'watch', title: 'Watch', render: renderWatch, live: true },
 ];
 const jobRoute = { id: 'job', title: 'Job', render: renderJob, live: true };
 
@@ -42,7 +42,7 @@ function shell() {
   const nav = h('nav', { class: 'nav', 'aria-label': 'Sections' }, routes.map((r) => {
     const count = h('span', { class: 'count', hidden: true });
     ui.counts[r.id] = count;
-    return h('a', { href: r.path, 'data-route': r.id }, h('span', null, r.label), count);
+    return h('a', { href: r.path, 'data-route': r.id }, icon(r.icon), h('span', { class: 'label' }, r.label), count);
   }));
   ui.nav = nav;
   ui.version = h('div', { class: 'rail-foot' });
@@ -55,12 +55,14 @@ function shell() {
   app.className = 'shell';
   clear(app,
     h('aside', { class: 'rail' },
-      h('div', { class: 'brand' }, h('strong', null, 'gh-assistant'), h('span', null, 'console')),
+      h('a', { class: 'brand', href: '#/board', 'aria-label': 'gh-assistant console' },
+        h('span', { class: 'brand-mark' }, icon('pr')),
+        h('span', { class: 'brand-text' }, h('strong', null, 'gh-assistant'), h('span', null, 'console'))),
       nav, ui.version),
     h('div', { class: 'main' },
-      h('header', { class: 'topbar' }, ui.title, ui.context,
+      ui.topbar = h('header', { class: 'topbar' }, h('div', { class: 'heading' }, ui.title, ui.context),
         h('div', { class: 'right' }, ui.watch, ui.fresh,
-          h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, 'Refresh'))),
+          h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, icon('resume', 'sm'), 'Refresh'))),
       ui.view));
 }
 
@@ -86,11 +88,11 @@ function paintChrome() {
     let words = 'watch not running';
     if (w.running && w.status) words = `watch running · scanned ${ago(w.status.lastScan) || 'not yet'}`;
     else if (w.found && w.status) words = `watch stopped ${ago(w.status.stoppedAt || w.status.heartbeatAt)}`;
-    clear(ui.watch, h('a', { href: '#/watch', class: 'muted' }, dot, words));
+    clear(ui.watch, h('a', { href: '#/watch', class: 'watch-pill' }, dot, words));
   }
   const when = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
   ui.fresh.textContent = failed ? `${failed}${when ? ' · last ' + when : ''}` : when;
-  ui.fresh.className = failed ? 'stale' : '';
+  ui.fresh.className = failed ? 'fresh stale' : 'fresh';
 }
 
 async function tick(force) {
@@ -158,6 +160,7 @@ async function start() {
   if (!location.hash) history.replaceState(null, '', '#/board');
   try { overview = await api.get('/overview'); lastOK = Date.now(); } catch (_) { /* shown by tick */ }
   window.addEventListener('hashchange', navigate);
+  window.addEventListener('scroll', () => ui.topbar.classList.toggle('scrolled', window.scrollY > 4), { passive: true });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(false); });
   await navigate();
   schedule();
