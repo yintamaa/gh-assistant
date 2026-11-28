@@ -335,9 +335,13 @@ func TestOwnDayAndShort(t *testing.T) {
 		{ID: "a", Repo: "r1", Attempts: []state.Attempt{{At: now, Usage: &agents.Usage{Input: 5, CacheRead: 5}}, {At: now.Add(-2 * time.Hour), Usage: &agents.Usage{Output: 100}}}},
 		{ID: "b", Repo: "r2", Attempts: []state.Attempt{{At: now, Usage: &agents.Usage{Output: 3}}}},
 	}
-	d := OwnDay(jobs, now)
+	d := OwnDay(jobs, now, config.Budget{CountCacheReads: true})
 	if d.Total != 13 || d.Repos["r1"] != 10 || d.Repos["r2"] != 3 {
 		t.Fatalf("own day %+v", d)
+	}
+	// By default cache reads do not count against budgets.
+	if d := OwnDay(jobs, now, config.Budget{}); d.Total != 8 || d.Repos["r1"] != 5 {
+		t.Fatalf("own day without cache reads %+v", d)
 	}
 	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1K", 12345: "12.3K", 2_000_000: "2M", 3_300_000_000: "3.3B"} {
 		if got := Short(n); got != want {

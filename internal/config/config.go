@@ -71,9 +71,9 @@ type Watch struct {
 	AutoRun bool `json:"autoRun,omitempty"`
 }
 
-// Budget bounds gh-assistant's own token use. Every limit counts all four
-// token kinds (input, cache write, cache read, output) of the agent calls
-// gh-assistant makes; 0 means unlimited. Other agent use on the machine
+// Budget bounds gh-assistant's own token use. Limits count input, output
+// and cache write tokens of the agent calls gh-assistant makes (cache reads
+// too with CountCacheReads); 0 means unlimited. Other agent use on the machine
 // (your own Claude Code or Codex sessions) is reported by `usage` but never
 // counted against these limits.
 type Budget struct {
@@ -87,6 +87,17 @@ type Budget struct {
 	// ClaudeMaxTurns is passed to `claude -p --max-turns`; 0 leaves the
 	// CLI default.
 	ClaudeMaxTurns int `json:"claudeMaxTurns"`
+	// CountCacheReads also counts cache reads, which are most of an agent's
+	// tokens but cheap, against the limits.
+	CountCacheReads bool `json:"countCacheReads,omitempty"`
+}
+
+// Count is what usage u counts against the budget.
+func (b Budget) Count(u agents.Usage) int64 {
+	if b.CountCacheReads {
+		return u.Total()
+	}
+	return u.Total() - u.CacheRead
 }
 
 // Default budgets: conservative, so a runaway loop costs little.

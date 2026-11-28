@@ -62,7 +62,7 @@ func TestCodexReviewUsageComesFromItsSessionLog(t *testing.T) {
 }
 
 func TestPerJobBudgetStopsWithoutFallback(t *testing.T) {
-	e := newEnv(t, `, "budget": {"perJobTokens": 2000}`)
+	e := newEnv(t, `, "budget": {"perJobTokens": 2000, "countCacheReads": true}`)
 	e.writeAgents(agentWorld{Fit: true, Fail: map[string]bool{"codex": true}})
 	job := e.newJob()
 	job.Executions["triage"] = job.Executions["review"] // claude triage, 1200 tokens
@@ -84,7 +84,7 @@ func TestPerJobBudgetStopsWithoutFallback(t *testing.T) {
 }
 
 func TestBudgetIsCheckedOnTheResult(t *testing.T) {
-	e := newEnv(t, `, "budget": {"perJobTokens": 1000}`)
+	e := newEnv(t, `, "budget": {"perJobTokens": 1000, "countCacheReads": true}`)
 	job := e.newJob()
 	if err := e.eng.Run(context.Background(), job); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestBudgetIsCheckedOnTheResult(t *testing.T) {
 }
 
 func TestDayBudgetCountsOwnCallsAndPausesWatch(t *testing.T) {
-	e := newEnv(t, `, "budget": {"perDayTokens": 3000, "perJobTokens": 0}, "watch": {"autoRun": true}`)
+	e := newEnv(t, `, "budget": {"perDayTokens": 3000, "perJobTokens": 0, "countCacheReads": true}, "watch": {"autoRun": true}`)
 	// Another job already used 2900 tokens today; one from yesterday does
 	// not count.
 	other := &state.Job{ID: "demo-9", Repo: "demo", Upstream: "example/demo", Issue: 9, Stage: "implement", Status: state.StatusBlocked,
@@ -141,7 +141,7 @@ func usageOf(n int64) *agents.Usage { return &agents.Usage{Input: n} }
 func TestBudgetSpentOnPRTextStopsBeforeThePR(t *testing.T) {
 	// triage, implement and review use 1200 each; the reply agent writing
 	// the PR text goes over 4000.
-	e := newEnv(t, `, "budget": {"perJobTokens": 4000}`)
+	e := newEnv(t, `, "budget": {"perJobTokens": 4000, "countCacheReads": true}`)
 	job := e.newJob()
 	if err := e.eng.Run(context.Background(), job); err != nil {
 		t.Fatal(err)
@@ -168,5 +168,48 @@ func TestUnreadableJobFilePausesDayBudgets(t *testing.T) {
 	}
 	if ok, reason := e.eng.DayBudgetLeft("demo"); ok || !strings.Contains(reason, "could not be read") {
 		t.Fatalf("budget left %v %q", ok, reason)
+	}
+}
+
+func TestCacheReadsDoNotCountByDefault(t *testing.T) {
+	// 1200-token claude calls hold 400 cache reads: triage counts 800.
+	e := newEnv(t, `, "budget": {"perJobTokens": 1000}`)
+	job := e.newJob()
+	job.Executions["triage"] = job.Executions["review"]
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.eng.Until = "triage"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if job = e.reload(job); job.Status == state.StatusBlocked || job.Stage != "claim" {
+		t.Fatalf("stage=%s status=%s reason=%q", job.Stage, job.Status, job.Reason)
+	}
+}
+
+func TestSpentDayBudgetStillBabysits(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if job = e.reload(job); job.Stage != "babysit" {
+		t.Fatalf("stage=%s status=%s reason=%q", job.Stage, job.Status, job.Reason)
+	}
+	// The day budget is spent; the PR gets merged.
+	e.eng.Cfg.Config.Budget.PerDayTokens = 1
+	if ok, _ := e.eng.DayBudgetLeft(job.Repo); ok {
+		t.Fatal("budget should be spent")
+	}
+	e.updateWorld(func(w *world) { w.PRs[0].State = "MERGED" })
+	before := e.readAgents().Calls
+	var opt WatchOptions
+	e.eng.babysitOnce(context.Background(), &opt)
+	if job = e.reload(job); job.Status != state.StatusDone || job.Outcome != "merged" {
+		t.Fatalf("status=%s outcome=%s reason=%q", job.Status, job.Outcome, job.Reason)
+	}
+	if after := e.readAgents().Calls; after != before {
+		t.Fatalf("%d agent calls with the day budget spent", after-before)
 	}
 }

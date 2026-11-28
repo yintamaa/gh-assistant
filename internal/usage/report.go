@@ -24,9 +24,9 @@ type Day struct {
 
 func localDay(t time.Time, loc *time.Location) string { return t.In(loc).Format("2006-01-02") }
 
-// OwnDay adds up the agent calls recorded in jobs on now's local day, in
-// total and per repository profile.
-func OwnDay(jobs []state.Job, now time.Time) Day {
+// OwnDay adds up what the agent calls recorded in jobs on now's local day
+// count against b, in total and per repository profile.
+func OwnDay(jobs []state.Job, now time.Time, b config.Budget) Day {
 	d := Day{Repos: map[string]int64{}}
 	today := localDay(now, now.Location())
 	for i := range jobs {
@@ -34,7 +34,7 @@ func OwnDay(jobs []state.Job, now time.Time) Day {
 			if a.Usage == nil || localDay(a.At, now.Location()) != today {
 				continue
 			}
-			n := a.Usage.Total()
+			n := b.Count(*a.Usage)
 			d.Total += n
 			d.Repos[jobs[i].Repo] += n
 		}
@@ -90,8 +90,8 @@ type JobGroup struct {
 	Own    agents.Usage `json:"own"`
 	Logged agents.Usage `json:"logged"`
 	Total  int64        `json:"total"`
-	// AllTime is the job's own usage over its whole life, which the
-	// per-job budget counts.
+	// AllTime is what the job's own calls count against the per-job budget
+	// over its whole life.
 	AllTime int64 `json:"allTime"`
 	Calls   int   `json:"calls"`
 }
@@ -106,13 +106,16 @@ type RepoBudget struct {
 
 // BudgetView is gh-assistant's budget status today.
 type BudgetView struct {
-	PerJob     int64        `json:"perJobTokens"`
-	PerDay     int64        `json:"perDayTokens"`
-	PerRepoDay int64        `json:"perRepoDayTokens"`
-	MaxTurns   int          `json:"claudeMaxTurns"`
-	Today      int64        `json:"today"`
-	State      string       `json:"state"` // ok, near (80% or more), over, unknown (job files unreadable)
-	Repos      []RepoBudget `json:"repos"`
+	PerJob     int64 `json:"perJobTokens"`
+	PerDay     int64 `json:"perDayTokens"`
+	PerRepoDay int64 `json:"perRepoDayTokens"`
+	MaxTurns   int   `json:"claudeMaxTurns"`
+	// CountsCacheReads says whether Today, Repos and job budgets include
+	// cache reads.
+	CountsCacheReads bool         `json:"countCacheReads"`
+	Today            int64        `json:"today"`
+	State            string       `json:"state"` // ok, near (80% or more), over, unknown (job files unreadable)
+	Repos            []RepoBudget `json:"repos"`
 }
 
 // Source is one log directory.
@@ -281,7 +284,7 @@ func Build(in BuildInput) Report {
 		if i, ok := jobIdx[id]; ok {
 			j := &in.Jobs[i]
 			g.Repo, g.Upstream, g.Issue, g.Title, g.Status, g.Stage = j.Repo, j.Upstream, j.Issue, j.Title, j.Status, j.Stage
-			g.AllTime = j.Usage().Total()
+			g.AllTime = in.Budget.Count(j.Usage())
 		}
 		jobs[id] = g
 		return g
@@ -409,11 +412,11 @@ func Build(in BuildInput) Report {
 	})
 
 	b := in.Budget
-	day := OwnDay(in.Jobs, now)
+	day := OwnDay(in.Jobs, now, b)
 	if in.Unreadable > 0 {
 		rep.Stats.Errors = append(rep.Stats.Errors, fmt.Sprintf("%d job files could not be read; gh-assistant's usage today is unknown and day budgets pause agent work", in.Unreadable))
 	}
-	rep.Budget = BudgetView{PerJob: b.PerJobTokens, PerDay: b.PerDayTokens, PerRepoDay: b.PerRepoDayTokens, MaxTurns: b.ClaudeMaxTurns,
+	rep.Budget = BudgetView{PerJob: b.PerJobTokens, PerDay: b.PerDayTokens, PerRepoDay: b.PerRepoDayTokens, MaxTurns: b.ClaudeMaxTurns, CountsCacheReads: b.CountCacheReads,
 		Today: day.Total, State: status(day.Total, b.PerDayTokens), Repos: []RepoBudget{}}
 	for repo, used := range day.Repos {
 		rb := RepoBudget{Repo: repo, Used: used, Limit: b.PerRepoDayTokens, State: status(used, b.PerRepoDayTokens)}

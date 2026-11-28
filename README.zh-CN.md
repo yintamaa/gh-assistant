@@ -126,13 +126,13 @@ gh assistant serve --open
 - **本机所有 agent 会话**，只读 CLI 自己的日志：Claude Code 的 `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl`（默认 `~/.claude`，含 subagent 日志）和 Codex 的 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`（默认 `~/.codex`）。同一条 Claude 消息会出现在多行里（每个内容块一行，恢复或分叉的会话中还会再出现），按消息 ID 和请求 ID 只计一次，取各项的最大值；Codex 会话按累计总量计算，每天只计当天的增量。`$GH_ASSISTANT_HOME/usage/` 下的增量索引记录每个文件读到的位置，重复扫描只读新追加的内容；文件被截断或替换时从头重读，已计过的行不会重复计数。索引按 agent、模型、项目（会话工作目录所在仓库或文件夹的名字）和日期汇总，会话位于 Job worktree 内时还记录对应的 Job。不保存任何提示词或回复内容，只保存计数、模型、日期、项目名和会话 ID 的哈希。
 - **gh-assistant 自身的调用**，按次记录在 Job 文件里，来自 CLI 的结构化输出（`codex exec --json` 与 `claude -p --output-format json` 的 usage；`codex review` 的用量从它留下的会话日志读取）。索引还没刷新时，Job 详情页也能按角色显示这些用量。
 
-预算只约束 gh-assistant 自身的调用，按四类 token 的总和计算；`0` 表示不限：
+预算只约束 gh-assistant 自身的调用，`0` 表示不限。预算统计输入、输出和缓存写入：缓存读取占 agent token 的大头但很便宜，默认不计入，`countCacheReads` 设为 `true` 时才计入（用量统计仍显示全部四类）：
 
 ```json
-"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60 }
+"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60, "countCacheReads": false }
 ```
 
-以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算；预算用尽时不会换池里的下一个 agent 再试。超出 `perJobTokens` 的 Job 停下等人处理，原因为 `token budget exceeded (…)`。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：Job 触及其中任一项时以同样的原因进入等待，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作；之后它像对待其他等待中的 Job 一样恢复它们（开启 `watch.autoRun` 时，或 Job 处于 babysit 阶段时），期间未标记为已见的新候选也会被启动。调高限额后，可以在控制台点 Resume 或用 `run` 提前继续。Job 文件无法读取时，当天用量视为未知，日预算会暂停 agent 工作，直到文件修复。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
+以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算；预算用尽时不会换池里的下一个 agent 再试。超出 `perJobTokens` 的 Job 停下等人处理，原因为 `token budget exceeded (…)`。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：Job 触及其中任一项时以同样的原因进入等待，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作。babysit 期间照常进行：读取 PR、CI 和评论，把已合并或关闭的 Job 标记完成并清理，合并默认分支，这些都不需要 agent；需要 agent 的步骤则进入等待。午夜之后，`watch` 像对待其他等待中的 Job 一样恢复它们（开启 `watch.autoRun` 时，或 Job 处于 babysit 阶段时），期间未标记为已见的新候选也会被启动。调高限额后，可以在控制台点 Resume 或用 `run` 提前继续。Job 文件无法读取时，当天用量视为未知，日预算会暂停 agent 工作，直到文件修复。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
 
 ![用量：本机所有 agent、按日网格和 gh-assistant 预算](docs/images/console-usage.png)
 

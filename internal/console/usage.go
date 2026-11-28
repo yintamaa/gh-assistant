@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/usage"
 )
 
@@ -29,7 +30,8 @@ type usageCache struct {
 
 // usageBadge is the small usage figure on the Board.
 type usageBadge struct {
-	// Own is gh-assistant's own calls today; Limit is budget.perDayTokens.
+	// Own is what gh-assistant's own calls today count against the budget;
+	// Limit is budget.perDayTokens.
 	Own   int64  `json:"own"`
 	Limit int64  `json:"limit"`
 	State string `json:"state"`
@@ -42,10 +44,11 @@ func (s *Server) usageBadge() usageBadge {
 	b := usageBadge{Machine: -1, State: "ok"}
 	jobs, _ := s.store().List()
 	now := s.opt.Now()
-	b.Own = usage.OwnDay(jobs, now.Local()).Total
+	var budget config.Budget
 	if cfg, err := s.loadConfig(); err == nil {
-		b.Limit = cfg.Config.Budget.PerDayTokens
+		budget = cfg.Config.Budget
 	}
+	b.Own, b.Limit = usage.OwnDay(jobs, now.Local(), budget).Total, budget.PerDayTokens
 	switch {
 	case b.Limit > 0 && b.Own >= b.Limit:
 		b.State = "over"

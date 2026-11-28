@@ -184,17 +184,21 @@ read) from two sources:
   (`codex exec --json` usage, `claude -p --output-format json` usage; a `codex review`'s usage is read from the
   session log it leaves). Job detail shows them by role even before the index is refreshed.
 
-Budgets bound gh-assistant's own calls only, in total tokens of all four kinds; `0` means unlimited:
+Budgets bound gh-assistant's own calls only; `0` means unlimited. They count input, output and cache write tokens:
+cache reads are most of an agent's tokens but cheap, so they are left out unless `countCacheReads` is `true` (usage
+totals still show all four kinds):
 
 ```json
-"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60 }
+"budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60, "countCacheReads": false }
 ```
 
 The values above are the defaults. Budgets are checked before every agent call and again on its result, and a spent
 budget never falls back to the next agent in the pool. A job over `perJobTokens` stops for you with the reason
 `token budget exceeded (…)`. `perDayTokens` and `perRepoDayTokens` count the local day: a job that reaches either
 waits with the same reason, and `watch` keeps scanning and renewing claims but starts or continues no agent work
-until local midnight; then it resumes waiting jobs as it does any other (with `watch.autoRun`, or for a job at the
+until local midnight. Babysitting goes on meanwhile: reading the PR, its checks and comments, marking merged or closed
+jobs done, cleaning up and merging the base branch need no agent, and a step that does need one waits. After midnight
+`watch` resumes waiting jobs as it does any other (with `watch.autoRun`, or for a job at the
 babysit stage), and new candidates, left unseen meanwhile, are started. Resume in the console or `run` continues a
 job sooner once you raise a limit. If a job file cannot be read, today's usage is unknown and day budgets pause agent
 work until it is fixed. Your own Claude Code and Codex sessions are shown next to them but never count against them.

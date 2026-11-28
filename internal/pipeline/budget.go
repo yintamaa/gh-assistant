@@ -25,9 +25,9 @@ func (e *Engine) checkBudget(job *state.Job, extra agents.Usage) error {
 	}
 	mine := job.Usage()
 	mine.Add(extra)
-	if b.PerJobTokens > 0 && mine.Total() >= b.PerJobTokens {
+	if n := b.Count(mine); b.PerJobTokens > 0 && n >= b.PerJobTokens {
 		return block("%s (this job used %s of %s tokens per job; raise budget.perJobTokens or set it to 0, then resume)",
-			budgetPrefix, usage.Short(mine.Total()), usage.Short(b.PerJobTokens))
+			budgetPrefix, usage.Short(n), usage.Short(b.PerJobTokens))
 	}
 	if b.PerDayTokens <= 0 && b.PerRepoDayTokens <= 0 {
 		return nil
@@ -67,7 +67,7 @@ func (e *Engine) ownDay(job *state.Job, extra agents.Usage) (usage.Day, int) {
 		cur.Attempts = append(append([]state.Attempt(nil), job.Attempts...), state.Attempt{At: now, Usage: &extra})
 	}
 	list = append(list, cur)
-	return usage.OwnDay(list, now), len(errs)
+	return usage.OwnDay(list, now, e.Cfg.Config.Budget), len(errs)
 }
 
 // isBudget reports whether err stops or pauses a job for a token budget.
@@ -96,7 +96,7 @@ func (e *Engine) DayBudgetLeft(repo string) (bool, string) {
 		// Usage in a file that cannot be read is unknown, not zero.
 		return false, fmt.Sprintf("%s check failed: %d job files could not be read", budgetPrefix, len(errs))
 	}
-	day := usage.OwnDay(jobs, e.localNow())
+	day := usage.OwnDay(jobs, e.localNow(), b)
 	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
 		return false, fmt.Sprintf("%s for today (%s of %s)", budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))
 	}

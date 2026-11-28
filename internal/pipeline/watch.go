@@ -410,7 +410,12 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 			}
 			continue
 		}
-		if !opt.budgetLeft(e, job.Repo) {
+		// With the day budget spent, jobs before the babysit stage are left
+		// for tomorrow (their next step is an agent call). Babysit still
+		// runs: reading the PR, marking merged or closed jobs done, cleaning
+		// up and merging the base branch need no agent, and an agent call it
+		// does need makes the job wait at the budget check.
+		if job.Stage != "babysit" && job.Stage != "done" && !opt.budgetLeft(e, job.Repo) {
 			// No agent work today; a live claim is still renewed.
 			if job.HoldsClaim() {
 				if err := e.Maintain(ctx, job); err != nil {

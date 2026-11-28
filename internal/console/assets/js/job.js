@@ -114,9 +114,11 @@ function usagePanel(d) {
     roles[a.role] = (roles[a.role] || 0) + total(a.usage);
   }
   const limit = d.budgetPerJob || 0;
-  const state = limit > 0 ? (sum >= limit ? 'over' : sum * 5 >= limit * 4 ? 'near' : '') : '';
-  return panel('Token usage', limit > 0 ? `${tokens(sum)} of ${tokens(limit)} per job` : `${tokens(sum)} · no per-job limit`, h('div', { class: 'body' },
-    limit > 0 ? h('div', { class: `u-meter ${state}` }, h('span', { style: { width: `${Math.min(100, (100 * sum) / limit)}%` } })) : null,
+  const used = d.budgetUsed || 0;
+  const state = limit > 0 ? (used >= limit ? 'over' : used * 5 >= limit * 4 ? 'near' : '') : '';
+  const counted = d.countCacheReads ? 'all kinds' : 'without cache reads';
+  return panel('Token usage', limit > 0 ? `${tokens(used)} of ${tokens(limit)} per job, ${counted}` : `${tokens(sum)} · no per-job limit`, h('div', { class: 'body' },
+    limit > 0 ? h('div', { class: `u-meter ${state}` }, h('span', { style: { width: `${Math.min(100, (100 * used) / limit)}%` } })) : null,
     sum ? stacked(u) : h('div', { class: 'hint' }, 'No agent call has reported usage yet.'),
     Object.keys(roles).length ? h('dl', { class: 'kv u-roles' }, Object.entries(roles).map(([r, n]) => [h('dt', null, r), h('dd', null, tokens(n))])) : null,
     unknown ? h('div', { class: 'hint' }, `${unknown} ${unknown === 1 ? 'call' : 'calls'} reported no usage.`) : null));

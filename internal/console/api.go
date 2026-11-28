@@ -403,6 +403,10 @@ type jobDetailView struct {
 	// per-job limit (0 unlimited).
 	Usage        agents.Usage `json:"usage"`
 	BudgetPerJob int64        `json:"budgetPerJob"`
+	// BudgetUsed is what Usage counts against the budget (cache reads only
+	// with budget.countCacheReads).
+	BudgetUsed       int64 `json:"budgetUsed"`
+	CountsCacheReads bool  `json:"countCacheReads"`
 }
 
 func execOf(role string, e agents.Execution) execView {
@@ -500,6 +504,9 @@ func (s *Server) jobDetail(w http.ResponseWriter, id string) error {
 	if cfg, err := s.loadConfig(); err == nil {
 		d.RoundLimit = cfg.Config.Limits.ReviewRounds
 		d.BudgetPerJob = cfg.Config.Budget.PerJobTokens
+		d.BudgetUsed, d.CountsCacheReads = cfg.Config.Budget.Count(d.Usage), cfg.Config.Budget.CountCacheReads
+	} else {
+		d.BudgetUsed = d.Usage.Total() - d.Usage.CacheRead
 	}
 	for _, role := range config.Roles {
 		if e, ok := j.Executions[role]; ok {

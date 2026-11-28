@@ -18,7 +18,8 @@ All notable changes to this project are documented here. The format follows
 - Budgets: `budget.perJobTokens` (default 2M), `perDayTokens` (10M) and `perRepoDayTokens` (5M), counting only
   gh-assistant's own calls, checked before each agent call and on each result, never falling back to another pool
   entry. The per-job budget stops the job with `token budget exceeded (…)`; a day budget makes it wait, and `watch`
-  starts no agent work until local midnight. `budget.claudeMaxTurns` (default 60) is passed to `claude -p --max-turns`.
+  starts no agent work until local midnight (babysitting goes on; only its agent steps wait). Budgets count input,
+  output and cache write tokens; `budget.countCacheReads` adds cache reads. `budget.claudeMaxTurns` (default 60) is passed to `claude -p --max-turns`.
 - `gh assistant serve [--addr 127.0.0.1:7777] [--open]`: a local web console over the same job files and config.
   Board (one row per job, grouped into needs you, in progress, waiting on maintainers and done, with the state, PR,
   checks and latest event; filters by state, repository and words), Needs you (pending gates

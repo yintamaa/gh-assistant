@@ -122,7 +122,9 @@ function budget(rep) {
         h('dt', null, 'Per job'), h('dd', null, limitText(b.perJobTokens)),
         h('dt', null, 'Per repository a day'), h('dd', null, limitText(b.perRepoDayTokens)),
         h('dt', null, 'Claude max turns'), h('dd', null, b.claudeMaxTurns > 0 ? String(b.claudeMaxTurns) : 'CLI default')),
-      h('p', { class: 'hint' }, 'Budgets count only the agent calls gh-assistant makes, all four token kinds. Your own Claude Code and Codex sessions are shown on this page but never count against them.')));
+      h('p', { class: 'hint' }, b.countCacheReads
+        ? 'Budgets count only the agent calls gh-assistant makes, all four token kinds. Your own Claude Code and Codex sessions are shown on this page but never count against them.'
+        : 'Budgets count only the agent calls gh-assistant makes: input, output and cache write. Cache reads are shown but not counted unless budget.countCacheReads is set. Your own Claude Code and Codex sessions never count.')));
 }
 
 // steps ranks each day with usage among the days with usage: ceil(4 × rank
