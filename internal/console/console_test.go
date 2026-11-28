@@ -873,28 +873,41 @@ func TestProfileNamedSettingsCanBeEdited(t *testing.T) {
 
 func TestPRSettled(t *testing.T) {
 	now := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
-	green := func() *state.PRSummary {
-		return &state.PRSummary{State: "OPEN", Mergeable: "MERGEABLE", ReviewDecision: "REVIEW_REQUIRED", ChecksPassed: 5, ChecksRead: true, CheckedAt: now}
-	}
 	cases := []struct {
 		name string
-		edit func(b *state.BabysitState)
+		edit func(j *state.Job)
 		want bool
 	}{
-		{"open, checks passed, pass finished", func(b *state.BabysitState) {}, true},
-		{"no summary yet", func(b *state.BabysitState) { b.PR = nil }, false},
-		{"checks not read", func(b *state.BabysitState) { b.PR.ChecksRead = false }, false},
-		{"checks running", func(b *state.BabysitState) { b.PR.ChecksPending = 1 }, false},
-		{"checks failing", func(b *state.BabysitState) { b.PR.ChecksFailed = 1 }, false},
-		{"changes requested", func(b *state.BabysitState) { b.PR.ReviewDecision = "CHANGES_REQUESTED" }, false},
-		{"conflicts", func(b *state.BabysitState) { b.PR.Mergeable = "CONFLICTING" }, false},
-		{"merged", func(b *state.BabysitState) { b.PR.State = "MERGED" }, false},
-		{"pass failed after reading checks", func(b *state.BabysitState) { b.LastCheck = now.Add(-time.Hour) }, false},
+		{"open, checks passed, pass finished", func(j *state.Job) {}, true},
+		{"no summary yet", func(j *state.Job) { j.Babysit.PR = nil }, false},
+		{"checks not read", func(j *state.Job) { j.Babysit.PR.ChecksRead = false }, false},
+		{"checks running", func(j *state.Job) { j.Babysit.PR.ChecksPending = 1 }, false},
+		{"checks failing", func(j *state.Job) { j.Babysit.PR.ChecksFailed = 1 }, false},
+		{"changes requested", func(j *state.Job) { j.Babysit.PR.ReviewDecision = "CHANGES_REQUESTED" }, false},
+		{"conflicts", func(j *state.Job) { j.Babysit.PR.Mergeable = "CONFLICTING" }, false},
+		{"mergeability still computing", func(j *state.Job) { j.Babysit.PR.Mergeable = "UNKNOWN" }, false},
+		{"merged", func(j *state.Job) { j.Babysit.PR.State = "MERGED" }, false},
+		{"pass failed after reading checks", func(j *state.Job) { j.Babysit.LastCheck = now.Add(-time.Hour) }, false},
+		{"fix pushed after the checks were read", func(j *state.Job) {
+			j.Intents = append(j.Intents, state.Intent{ID: "push-abc", Kind: "push", State: state.IntentDone, CreatedAt: now.Add(time.Second), DoneAt: now.Add(2 * time.Second)})
+		}, false},
+		{"push before the checks were read", func(j *state.Job) {
+			j.Intents = append(j.Intents, state.Intent{ID: "push-abc", Kind: "push", State: state.IntentDone, CreatedAt: now.Add(-time.Hour), DoneAt: now.Add(-time.Hour)})
+		}, true},
+		{"a later pass failed before reading the PR", func(j *state.Job) {
+			j.Events = append(j.Events, state.Event{At: now.Add(time.Hour), Stage: "babysit", Message: "error: gh pr view: HTTP 502"})
+		}, false},
+		{"an error before this pass", func(j *state.Job) {
+			j.Events = append([]state.Event{{At: now.Add(-time.Hour), Stage: "babysit", Message: "error: gh pr view: HTTP 502"}}, j.Events...)
+		}, true},
 	}
 	for _, c := range cases {
-		b := &state.BabysitState{PR: green(), LastCheck: now.Add(time.Second)}
-		c.edit(b)
-		if got := prSettled(b); got != c.want {
+		j := &state.Job{Stage: "babysit", Status: state.StatusActive,
+			Babysit: &state.BabysitState{LastCheck: now.Add(5 * time.Second), PR: &state.PRSummary{State: "OPEN", Mergeable: "MERGEABLE",
+				ReviewDecision: "REVIEW_REQUIRED", ChecksPassed: 5, ChecksRead: true, CheckedAt: now}},
+			Events: []state.Event{{At: now.Add(5 * time.Second), Stage: "babysit", Message: "no new comments"}}}
+		c.edit(j)
+		if got := prSettled(j); got != c.want {
 			t.Errorf("%s: prSettled = %v, want %v", c.name, got, c.want)
 		}
 	}

@@ -197,7 +197,10 @@ function firstLine(s) {
 export function rowNote(j) {
   const c = j.console;
   if (c && c.running) return { text: `${c.action} from the console, running since ${ago(c.startedAt)}` };
-  if (c && c.error) return { text: `${c.action} failed: ${c.error}`, bad: true };
+  // A console action's error is kept until the next one; once the job has
+  // moved on (the CLI or watch ran it later), its newest event says more.
+  const stale = c && j.latest && isTime(c.finishedAt) && new Date(j.latest.at) > new Date(c.finishedAt);
+  if (c && c.error && !stale) return { text: `${c.action} failed: ${c.error}`, bad: true };
   if (j.needsYou === 'gate' && j.gate) {
     const g = j.gate;
     if (g.kind === 'pr-create' && g.title) return { text: `\u201c${g.title}\u201d` };

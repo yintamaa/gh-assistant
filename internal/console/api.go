@@ -230,7 +230,7 @@ func (s *Server) view(j *state.Job) jobView {
 	}
 	if j.Babysit != nil {
 		v.PRSummary = j.Babysit.PR
-		v.PRSettled = j.Stage == "babysit" && j.Status == state.StatusActive && prSettled(j.Babysit)
+		v.PRSettled = j.Stage == "babysit" && j.Status == state.StatusActive && prSettled(j)
 	}
 	if n := len(j.Events); n > 0 {
 		e := j.Events[n-1]
@@ -250,15 +250,41 @@ func (s *Server) view(j *state.Job) jobView {
 	return v
 }
 
-// prSettled says the last babysit pass finished (a pass records the PR
-// summary when it starts and LastCheck when it ends, so a pass that failed
-// part way leaves LastCheck behind) and found an open pull request whose
-// checks were read and all passed, with no changes requested and no
-// conflicts: nothing is left for the agent until a maintainer acts.
-func prSettled(b *state.BabysitState) bool {
+// prSettled says a babysat pull request has nothing left for the agent
+// until a maintainer acts: the last pass read an open PR whose checks all
+// passed, that GitHub calls mergeable and where no review asks for changes,
+// and that pass is still the latest word on it:
+//   - it finished (a pass records the summary when it starts and LastCheck
+//     when it ends, so one that failed part way leaves LastCheck behind);
+//   - nothing was pushed since the checks were read (a fix pushed in reply
+//     to a comment has checks of its own still to run);
+//   - no babysit run failed since it (engine.settle notes "error: …"; a
+//     pass that failed before reading the PR leaves the old summary).
+func prSettled(j *state.Job) bool {
+	b := j.Babysit
+	if b == nil || b.PR == nil {
+		return false
+	}
 	p := b.PR
-	return p != nil && p.State == "OPEN" && p.ChecksRead && p.ChecksFailed == 0 && p.ChecksPending == 0 &&
-		p.ReviewDecision != "CHANGES_REQUESTED" && p.Mergeable != "CONFLICTING" && !b.LastCheck.Before(p.CheckedAt)
+	if p.State != "OPEN" || !p.ChecksRead || p.ChecksFailed != 0 || p.ChecksPending != 0 ||
+		p.ReviewDecision == "CHANGES_REQUESTED" || p.Mergeable != "MERGEABLE" || b.LastCheck.Before(p.CheckedAt) {
+		return false
+	}
+	for _, in := range j.Intents {
+		if in.Kind == "push" && !in.CreatedAt.Before(p.CheckedAt) {
+			return false
+		}
+	}
+	for i := len(j.Events) - 1; i >= 0; i-- {
+		e := j.Events[i]
+		if e.At.Before(p.CheckedAt) {
+			break
+		}
+		if e.Stage == "babysit" && strings.HasPrefix(e.Message, "error: ") {
+			return false
+		}
+	}
+	return true
 }
 
 type overviewView struct {

@@ -210,9 +210,10 @@ config parser and writes it atomically.
   visible.
 - **Board sections.** A job is in *Needs you* when it has a pending gate or is stopped for a person (the count in the
   sidebar), in *Done* when it is terminal, in *Waiting on maintainers* when it is babysitting an open PR and the last
-  babysit pass finished with every check read and passed (none pending), no requested changes and no conflicts
-  (`prSettled` in the job view), and *In progress* otherwise: a PR not read yet, a pass that failed part way, running
-  or failing checks, requested changes or conflicts may still need the agent. The sections come from one function
+  babysit pass finished with every check read and passed (none pending), no requested changes, GitHub calling it
+  mergeable, and nothing pushed or failed since (`prSettled` in the job view); *In progress* otherwise: a PR not read
+  yet, a failed pass, a fix pushed after the checks, running or failing checks, requested changes, conflicts or
+  mergeability still being computed may still need the agent. The sections come from one function
   (`lane` in `assets/js/fmt.js`), so the chips, sections and counts agree. State is shown by shape as well as
   color: a ringed dot needs you, a turning arc is at work, a clock waits on others, a check is done, an alert is
   stopped. The visual language (neutral surfaces, hairline strokes, 14 px card radius, these state colors) follows

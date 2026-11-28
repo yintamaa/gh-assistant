@@ -9,7 +9,7 @@ const DONE_LIMIT = 6;
 
 // Survives polling and navigation: the chosen filters and what is being
 // typed or run on a stopped card.
-const ui = { filter: 'all', repo: '', query: '', allDone: false, abandoning: null, draft: '', notes: {}, busy: {} };
+const ui = { filter: 'all', repo: '', query: '', allDone: false, abandoning: null, draft: '', composing: false, deferred: false, notes: {}, busy: {} };
 
 function matches(j) {
   if (ui.repo && j.upstream !== ui.repo) return false;
@@ -70,6 +70,8 @@ function stoppedCard(j, redraw, reload) {
   const busy = ui.busy[j.id];
   const note = ui.notes[j.id];
   const act = async (fn, done) => {
+    // One action at a time per job, from the buttons and from Enter alike.
+    if (ui.busy[j.id] || running) return;
     ui.busy[j.id] = true;
     ui.notes[j.id] = null;
     redraw();
@@ -85,7 +87,15 @@ function stoppedCard(j, redraw, reload) {
       ui.notes[j.id] = { text: err.message, bad: true };
     }
     ui.busy[j.id] = false;
-    await reload();
+    try {
+      await reload();
+    } catch (err) {
+      // The action's outcome stands; say the list may be behind and draw
+      // the controls again from what is known.
+      const n = ui.notes[j.id];
+      ui.notes[j.id] = { text: `${n ? n.text + ' ' : ''}Could not refresh the board: ${err.message}`, bad: Boolean(n && n.bad) };
+      redraw();
+    }
   };
   const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), 'Resumed. Confirm gates still wait for approval.');
   const parts = [rowLink(j)];
@@ -93,13 +103,18 @@ function stoppedCard(j, redraw, reload) {
     // The typed reason lives in ui.draft, so a redraw (a poll, a failed
     // submit) keeps it.
     const reason = h('input', { type: 'text', id: 'abandon-reason', 'data-key': `reason:${j.id}`, value: ui.draft, placeholder: 'Reason, posted after "Abandon:"', maxlength: '500', 'aria-label': 'Reason for abandoning',
-      on: { input: (e) => { ui.draft = e.target.value; } } });
-    const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.notes[j.id] = null; redraw(); };
+      on: {
+        input: (e) => { ui.draft = e.target.value; },
+        // A redraw would end an input-method composition; hold it until done.
+        compositionstart: () => { ui.composing = true; },
+        compositionend: () => { ui.composing = false; if (ui.deferred) { ui.deferred = false; redraw(); } },
+      } });
+    const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.composing = false; ui.notes[j.id] = null; redraw(); };
     const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandoning.');
     // Enter that picks an input-method candidate is not a submit.
     reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
     parts.push(h('div', { class: 'wrow-confirm' }, reason,
-      h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy, on: { click: submit } }, 'Abandon'),
+      h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy || running, on: { click: submit } }, 'Abandon'),
       h('button', { class: 'btn small quiet', type: 'button', 'data-key': `abandon-cancel:${j.id}`, on: { click: cancel } }, 'Cancel')));
     parts.push(h('div', { class: 'wrow-actions' }, note && note.bad
       ? h('span', { class: 'msg', role: 'alert' }, note.text)
@@ -146,6 +161,8 @@ function onboarding() {
 
 export async function renderBoard(root, ctx) {
   ui.abandoning = null;
+  ui.composing = false;
+  ui.deferred = false;
   let data = ctx.overview || await api.get('/overview');
 
   const chips = {};
@@ -177,6 +194,10 @@ export async function renderBoard(root, ctx) {
   }
 
   function drawList() {
+    if (ui.composing) {
+      ui.deferred = true;
+      return;
+    }
     const scope = data.jobs.filter(matches);
     const groups = Object.fromEntries(LANES.map((l) => [l.id, []]));
     for (const j of scope) groups[lane(j)].push(j);
