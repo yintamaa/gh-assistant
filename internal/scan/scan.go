@@ -118,12 +118,16 @@ func activeClaim(comments []ghx.Comment) (claim *ghx.Comment, lastActivity time.
 	for i := range comments {
 		c := comments[i]
 		switch {
+		case abandonRe.MatchString(c.Body):
+			// An explicit Abandon: releases the claimant's claim even though
+			// it usually mentions "claim" too.
+			if claim != nil && strings.EqualFold(c.Author, claim.Author) {
+				claim = nil
+			}
 		case claimRe.MatchString(c.Body):
 			claim, lastActivity = &comments[i], c.CreatedAt
 		case claim != nil && strings.EqualFold(c.Author, claim.Author):
-			if abandonRe.MatchString(c.Body) {
-				claim = nil
-			} else if c.CreatedAt.After(lastActivity) {
+			if c.CreatedAt.After(lastActivity) {
 				lastActivity = c.CreatedAt
 			}
 		}

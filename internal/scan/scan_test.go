@@ -100,11 +100,13 @@ func TestClaimWordsAndGrace(t *testing.T) {
 		comment  string
 		created  time.Time
 		excluded string
+		abandon  string
 	}{
 		{name: "i'll take this", comment: "I'll take this one", created: now.Add(-time.Hour), excluded: "claimed by @x"},
 		{name: "claiming", comment: "Claiming, PR soon.", created: now.Add(-time.Hour), excluded: "claimed by @x"},
 		{name: "taking over", comment: "taking over since it went quiet", created: now.Add(-time.Hour), excluded: "taken over by @x"},
 		{name: "unrelated comment", comment: "Same here on macOS.", created: now.Add(-time.Hour)},
+		{name: "abandon mentioning claim", comment: "I'll take this", created: now.Add(-time.Hour), abandon: "Abandon: releasing my claim, no time"},
 		{name: "grace period", comment: "", created: now.Add(-20 * time.Second), excluded: "grace period"},
 	}
 	for _, tt := range tests {
@@ -112,6 +114,9 @@ func TestClaimWordsAndGrace(t *testing.T) {
 			is := ghx.Issue{Number: 1, Title: "bug", CreatedAt: tt.created}
 			if tt.comment != "" {
 				is.Comments = []ghx.Comment{{Author: "x", Body: tt.comment, CreatedAt: tt.created.Add(time.Second)}}
+			}
+			if tt.abandon != "" {
+				is.Comments = append(is.Comments, ghx.Comment{Author: "x", Body: tt.abandon, CreatedAt: tt.created.Add(time.Minute)})
 			}
 			c := Evaluate("repo", p, is, Options{Now: now, Grace: time.Minute})
 			got := strings.Join(c.Excluded, " | ")
