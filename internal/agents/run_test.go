@@ -24,8 +24,27 @@ func TestCodexAndClaudeArgs(t *testing.T) {
 	if !strings.Contains(got, "--allowedTools Read,Glob,Grep --no-session-persistence") || strings.Contains(got, "Bash") || !strings.Contains(got, "--permission-mode dontAsk") {
 		t.Fatalf("claude read-only args %q", got)
 	}
-	if got := strings.Join(claudeRunArgs(c, Task{Write: true}), " "); !strings.Contains(got, "Edit,Write,Bash") {
+	if got := strings.Join(claudeRunArgs(c, Task{Write: true}), " "); !strings.Contains(got, "Read,Glob,Grep,Edit,Write ") || strings.Contains(got, "Bash") {
 		t.Fatalf("claude implement args %q", got)
+	}
+}
+
+func TestSafeEnvDropsCredentials(t *testing.T) {
+	t.Setenv("GH_TOKEN", "secret")
+	t.Setenv("GITHUB_TOKEN", "secret")
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	t.Setenv("GIT_CONFIG_KEY_0", "url.x.insteadOf")
+	t.Setenv("KEEP_ME", "1")
+	env := strings.Join(SafeEnv("/empty"), "\n")
+	for _, bad := range []string{"secret", "agent.sock", "url.x.insteadOf"} {
+		if strings.Contains(env, bad) {
+			t.Fatalf("leaked %q", bad)
+		}
+	}
+	for _, want := range []string{"KEEP_ME=1", "GH_CONFIG_DIR=/empty", "GIT_CONFIG_VALUE_1=false", "GIT_TERMINAL_PROMPT=0"} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("missing %q", want)
+		}
 	}
 }
 

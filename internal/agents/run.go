@@ -36,6 +36,38 @@ type Attempt struct {
 	Log   string
 }
 
+// credentialVars are removed from the environment of agents and verify
+// commands so they cannot use the user's GitHub credentials.
+var credentialVars = map[string]bool{
+	"GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_ENTERPRISE_TOKEN": true, "GITHUB_ENTERPRISE_TOKEN": true,
+	"SSH_AUTH_SOCK": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true, "GH_CONFIG_DIR": true,
+	"GIT_CONFIG_COUNT": true, "GIT_TERMINAL_PROMPT": true,
+}
+
+// SafeEnv returns the current environment without GitHub credentials, for
+// processes that run third-party code or agents: gh sees an empty config
+// directory (so it is not logged in), git has no credential helper, no ssh
+// agent and no ssh command, and never prompts. This keeps an agent or a test
+// script from pushing or commenting behind the pipeline's back; it is not a
+// full sandbox (see the README).
+func SafeEnv(emptyDir string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if credentialVars[k] || strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"GH_CONFIG_DIR="+emptyDir,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=core.sshCommand", "GIT_CONFIG_VALUE_1=false",
+	)
+}
+
 // Runner runs agent CLIs non-interactively and keeps one log file per call.
 type Runner struct {
 	LogDir string
@@ -101,10 +133,16 @@ func (r *Runner) run(ctx context.Context, role, dir, command string, args []stri
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
+	empty, err := os.MkdirTemp("", "gh-assistant-noauth-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(empty)
+	cmd.Env = SafeEnv(empty)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	log := r.logPath(role)
 	if log != "" {
 		if mkErr := os.MkdirAll(filepath.Dir(log), 0o700); mkErr == nil {
@@ -170,12 +208,14 @@ func (r *Runner) codex(ctx context.Context, e Execution, t Task) (json.RawMessag
 }
 
 // claudeRunArgs builds `claude -p` arguments. Tools are limited to file access
-// for read-only roles; implement also gets Edit/Write and Bash so it can run
-// tests. Session persistence is off so every call is a fresh session.
+// for read-only roles; implement also gets Edit and Write. Bash is never
+// granted: Claude Code has no sandbox that would keep a shell away from the
+// user's credentials, so the pipeline runs the verify commands itself.
+// Session persistence is off so every call is a fresh session.
 func claudeRunArgs(e Execution, t Task) []string {
 	tools := "Read,Glob,Grep"
 	if t.Write {
-		tools = "Read,Glob,Grep,Edit,Write,Bash"
+		tools = "Read,Glob,Grep,Edit,Write"
 	}
 	args := []string{"-p", "--model", e.Model, "--output-format", "json", "--json-schema", string(t.Schema),
 		"--permission-mode", "dontAsk", "--allowedTools", tools, "--no-session-persistence"}
@@ -252,8 +292,17 @@ func (r *Runner) CodexReview(ctx context.Context, e Execution, dir, base string,
 	if err != nil {
 		return nil, log, err
 	}
-	return ParseCodexReview(string(out)), log, nil
+	findings := ParseCodexReview(string(out))
+	if len(findings) == 0 && !cleanReviewRe.MatchString(string(out)) {
+		return nil, log, fmt.Errorf("codex review output has neither findings nor a clear \"no issues\" verdict")
+	}
+	return findings, log, nil
 }
+
+// cleanReviewRe recognises an explicit "nothing found" verdict. Output that
+// has no findings and no such verdict is treated as a failed review, never
+// as a clean one.
+var cleanReviewRe = regexp.MustCompile(`(?i)\b(no (?:issues|problems|bugs|findings|regressions)|(?:did not|didn't|could not|couldn't) (?:find|identify|spot) any|nothing to (?:report|flag)|looks good|lgtm)\b`)
 
 var (
 	findingRe  = regexp.MustCompile(`^\s*(?:[-*]\s*)?\[(P[0-3])\]\s*(.+?)\s*$`)

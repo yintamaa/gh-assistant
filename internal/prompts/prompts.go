@@ -126,9 +126,9 @@ You are implementing a fix in a git worktree (the working directory). Only modif
 	default:
 		b.WriteString(`
 Steps, in order:
-1. Write or extend a test that reproduces the problem. Run it and confirm it FAILS before your fix. Record the command and the failure.
+1. Write or extend a test that reproduces the problem. If your tools let you run it, confirm it FAILS before your fix and record the command and the failure; otherwise say so in notes.
 2. Make the smallest change that fixes the problem.
-3. Run the test again and confirm it passes; run the verify commands above if you can.
+3. If you can run commands, run the test again and the verify commands; the pipeline runs the verify commands either way.
 `)
 	}
 	if len(c.Findings) > 0 {
