@@ -81,6 +81,11 @@ func newEnv(t *testing.T, extraConfig string) *env {
 		t.Fatal(err)
 	}
 	gitRun(t, root, "clone", "-q", upstream, e.checkout)
+	// origin looks like the real upstream; git rewrites it to the local repo.
+	gitRun(t, e.checkout, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+	if err := os.WriteFile(filepath.Join(root, "gitconfig"), []byte("[url \""+upstream+"\"]\n\tinsteadOf = https://github.com/example/demo.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	e.worktree = e.checkout + "-1"
 
 	cfgJSON := `{
@@ -751,6 +756,102 @@ func TestUnreadableCodexReviewIsNotClean(t *testing.T) {
 	job = e.reload(job)
 	if job.Status != state.StatusBlocked || job.Stage != "review" || len(e.readWorld().PRs) != 0 {
 		t.Fatalf("stage=%s status=%s reason=%s", job.Stage, job.Status, job.Reason)
+	}
+}
+
+func TestCheckoutWithWrongOriginIsRefused(t *testing.T) {
+	e := newEnv(t, "")
+	gitRun(t, e.checkout, "remote", "set-url", "origin", "https://github.com/someone-else/demo.git")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not example/demo") || len(e.readAgents().Roles) != 0 {
+		t.Fatalf("status=%s reason=%s roles=%v", job.Status, job.Reason, e.readAgents().Roles)
+	}
+}
+
+func TestExtraPushURLIsRefused(t *testing.T) {
+	e := newEnv(t, "")
+	gitRun(t, e.checkout, "remote", "add", "fork", e.fork)
+	gitRun(t, e.checkout, "remote", "set-url", "--add", "--push", "fork", e.fork)
+	gitRun(t, e.checkout, "remote", "set-url", "--add", "--push", "fork", "https://github.com/someone-else/demo.git")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not the configured fork") {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+	if _, err := exec.Command("git", "-C", e.fork, "rev-parse", "--verify", "refs/heads/"+job.Branch).Output(); err == nil {
+		t.Fatal("pushed despite an extra push URL")
+	}
+}
+
+func TestBranchMovedAfterReviewIsReviewedAgain(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.worktree, "late.txt"), []byte("unreviewed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, e.worktree, "add", "-A")
+	gitRun(t, e.worktree, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "late change")
+	reviewsBefore := e.readAgents().ReviewCalls
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if e.readAgents().ReviewCalls != reviewsBefore+1 || job.Stage != "babysit" {
+		t.Fatalf("reviews %d->%d stage=%s reason=%s", reviewsBefore, e.readAgents().ReviewCalls, job.Stage, job.Reason)
+	}
+}
+
+func TestSwitchedWorktreeBranchStopsResume(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, e.worktree, "checkout", "-q", "-b", "something-else")
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not this job's worktree") || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestPRTemplateOutsideWorktreeIsNotRead(t *testing.T) {
+	e := newEnv(t, "")
+	secret := filepath.Join(e.root, "secret.txt")
+	if err := os.WriteFile(secret, []byte("TOP-SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.root, "wt-probe")
+	if err := os.MkdirAll(filepath.Join(dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, ".github", "pull_request_template.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInside(dir, ".github/pull_request_template.md", 1024); err == nil {
+		t.Fatal("symlink outside the worktree was read")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ok.md"), []byte("## Summary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readInside(dir, "ok.md", 1024); err != nil || string(b) != "## Summary" {
+		t.Fatalf("b=%q err=%v", b, err)
 	}
 }
 

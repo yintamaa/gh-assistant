@@ -12,7 +12,8 @@ import (
 type Policy struct {
 	// LocalGit allows the local git operations the pipeline performs in a
 	// checkout or worktree: clone, worktree add/remove/prune, add, commit,
-	// merge, config of the repo-local identity, adding the fork remote.
+	// merge, adding the fork remote. Commit-creating commands may carry a
+	// "-c user.name=… -c user.email=…" identity prefix.
 	LocalGit bool
 	// GitHubWrites allows exactly the write commands the pipeline uses:
 	// gh issue comment, gh pr comment, gh pr create (all with --body-file)
@@ -198,12 +199,24 @@ func checkPush(args []string, p Policy, refuse func(string) error) error {
 	return nil
 }
 
-var identityKeys = map[string]bool{"user.name": true, "user.email": true}
+// stripIdentity removes a leading "-c user.name=X -c user.email=Y" pair.
+func stripIdentity(args []string) ([]string, bool) {
+	if len(args) >= 4 && args[0] == "-c" && args[2] == "-c" &&
+		strings.HasPrefix(args[1], "user.name=") && strings.HasPrefix(args[3], "user.email=") &&
+		!strings.ContainsAny(args[1]+args[3], "\n\r\x00") {
+		return args[4:], true
+	}
+	return args, false
+}
 
 // checkLocalGit allows the local operations the pipeline performs.
 func checkLocalGit(args []string, p Policy, refuse func(string) error) error {
+	args, withIdentity := stripIdentity(args)
 	if len(args) == 0 {
 		return refuse("not a local git operation")
+	}
+	if withIdentity && args[0] != "commit" && args[0] != "merge" && args[0] != "rebase" {
+		return refuse("an identity prefix is only allowed on commit, merge and rebase")
 	}
 	switch args[0] {
 	case "clone":
@@ -239,10 +252,7 @@ func checkLocalGit(args []string, p Policy, refuse func(string) error) error {
 		}
 		return refuse("worktree supports add -b <branch> <path> <start>, remove <path>, prune")
 	case "config":
-		if len(args) == 4 && args[1] == "--local" && identityKeys[args[2]] {
-			return nil
-		}
-		return refuse("config may only set --local user.name/user.email")
+		return refuse("git config is never written")
 	case "remote":
 		if len(args) == 4 && args[1] == "add" && args[2] == p.ForkRemote && p.ForkRemote != "" && p.ForkRemote != "origin" && !strings.HasPrefix(args[3], "-") {
 			return nil

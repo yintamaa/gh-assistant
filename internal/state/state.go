@@ -141,21 +141,24 @@ type Job struct {
 	PRURL       string            `json:"prURL,omitempty"`
 	ForkOwner   string            `json:"forkOwner,omitempty"`
 	HeadSHA     string            `json:"headSHA,omitempty"`
-	Rounds      int               `json:"reviewRounds,omitempty"`
-	Log         string            `json:"log,omitempty"`
-	Triage      *Triage           `json:"triage,omitempty"`
-	Claim       *ClaimState       `json:"claim,omitempty"`
-	Findings    []Finding         `json:"findings,omitempty"`
-	Summary     string            `json:"summary,omitempty"`
-	CommitMsg   string            `json:"commitMessage,omitempty"`
-	PRTitle     string            `json:"prTitle,omitempty"`
-	Intents     []Intent          `json:"intents,omitempty"`
-	Attempts    []Attempt         `json:"attempts,omitempty"`
-	Events      []Event           `json:"events,omitempty"`
-	Babysit     *BabysitState     `json:"babysit,omitempty"`
-	Outcome     string            `json:"outcome,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
+	// ReviewedSHA is the commit the last clean review saw; submit re-reviews
+	// when the branch moved for any reason other than a clean merge.
+	ReviewedSHA string        `json:"reviewedSHA,omitempty"`
+	Rounds      int           `json:"reviewRounds,omitempty"`
+	Log         string        `json:"log,omitempty"`
+	Triage      *Triage       `json:"triage,omitempty"`
+	Claim       *ClaimState   `json:"claim,omitempty"`
+	Findings    []Finding     `json:"findings,omitempty"`
+	Summary     string        `json:"summary,omitempty"`
+	CommitMsg   string        `json:"commitMessage,omitempty"`
+	PRTitle     string        `json:"prTitle,omitempty"`
+	Intents     []Intent      `json:"intents,omitempty"`
+	Attempts    []Attempt     `json:"attempts,omitempty"`
+	Events      []Event       `json:"events,omitempty"`
+	Babysit     *BabysitState `json:"babysit,omitempty"`
+	Outcome     string        `json:"outcome,omitempty"`
+	CreatedAt   time.Time     `json:"createdAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
 }
 
 // maxEvents bounds the history kept in the job file.
@@ -433,12 +436,37 @@ func (j Job) HoldsClaim() bool {
 	return !j.Terminal() && j.Claim != nil && !j.Claim.PostedAt.IsZero()
 }
 
+// ReservesClaim reports whether the job counts against activeClaimsPerRepo:
+// a live claim, or a claim write whose outcome is not known yet.
+func (j Job) ReservesClaim() bool {
+	if j.HoldsClaim() {
+		return true
+	}
+	for _, in := range j.Intents {
+		if in.ID == "claim" && in.State == IntentPending {
+			return !j.Terminal()
+		}
+	}
+	return false
+}
+
+// RemoveIntent drops the intent with id.
+func (j *Job) RemoveIntent(id string) {
+	out := j.Intents[:0]
+	for _, in := range j.Intents {
+		if in.ID != id {
+			out = append(out, in)
+		}
+	}
+	j.Intents = out
+}
+
 // ActiveClaims counts the live claims among jobs for repo, excluding the job
 // with id skip.
 func ActiveClaims(jobs []Job, repo, skip string) int {
 	n := 0
 	for _, j := range jobs {
-		if j.Repo == repo && j.ID != skip && j.HoldsClaim() {
+		if j.Repo == repo && j.ID != skip && j.ReservesClaim() {
 			n++
 		}
 	}

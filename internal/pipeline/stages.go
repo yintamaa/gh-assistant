@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,7 +115,22 @@ func (e *Engine) ensureCheckout(ctx context.Context, jc *jobCtx) error {
 			return fmt.Errorf("clone %s: %w", jc.prof.Upstream, err)
 		}
 	}
+	if err := e.checkOrigin(ctx, jc); err != nil {
+		return err
+	}
 	return jc.gh.Fetch(ctx, jc.checkout, "origin", jc.prof.DefaultBranch)
+}
+
+// checkOrigin makes sure the checkout's origin is the profile's upstream,
+// before anything is read from it or claimed on its behalf.
+func (e *Engine) checkOrigin(ctx context.Context, jc *jobCtx) error {
+	want := "https://github.com/" + jc.prof.Upstream
+	raw := jc.gh.ConfigValue(ctx, jc.checkout, "remote.origin.url")
+	expanded, _ := jc.gh.RemoteURL(ctx, jc.checkout, "origin")
+	if sameRemote(raw, want) || sameRemote(expanded, want) {
+		return nil
+	}
+	return block("checkout %s has origin %q, not %s; fix profile.checkout or the remote", jc.checkout, raw, jc.prof.Upstream)
 }
 
 // filters re-reads the issue and applies the scan hard filters, ignoring
@@ -224,7 +240,17 @@ func (e *Engine) claim(ctx context.Context, jc *jobCtx) error {
 			return discard("before claiming: %s", strings.Join(excluded, "; "))
 		}
 		if limit := e.Cfg.Config.Limits.ActiveClaimsPerRepo; limit > 0 {
-			jobs, _ := e.Store.List()
+			unlock, err := e.Store.LockRepo(job.Repo)
+			if err != nil {
+				return wait("another process is claiming in %s: %v", job.Repo, err)
+			}
+			// Held until the claim is posted (or fails), so a concurrent job
+			// cannot take the same slot.
+			defer unlock()
+			jobs, errs := e.Store.List()
+			if len(errs) > 0 {
+				return block("cannot check activeClaimsPerRepo: %v", errs[0])
+			}
 			if n := state.ActiveClaims(jobs, job.Repo, job.ID); n >= limit {
 				return wait("activeClaimsPerRepo reached (%d/%d) for %s", n, limit, job.Repo)
 			}
@@ -294,11 +320,6 @@ func (e *Engine) worktree(ctx context.Context, jc *jobCtx) error {
 				return err
 			}
 		} else if err := jc.gh.WorktreeAdd(ctx, jc.checkout, job.Worktree, job.Branch, "origin/"+prof.DefaultBranch); err != nil {
-			return err
-		}
-	}
-	if e.Identity.Name != "" && e.Identity.Email != "" {
-		if err := jc.gh.SetIdentity(ctx, job.Worktree, e.Identity.Name, e.Identity.Email); err != nil {
 			return err
 		}
 	}
@@ -461,6 +482,11 @@ func (e *Engine) review(ctx context.Context, jc *jobCtx) error {
 		}
 	}
 	if len(real) == 0 {
+		head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
+		job.ReviewedSHA = head
 		job.Findings = nil
 		job.Note(e.now(), "review", "clean (%d non-blocking notes)", len(findings))
 		job.Stage = "submit"
@@ -538,36 +564,56 @@ type prAnswer struct {
 }
 
 // updateBranch merges (or, if the profile says so, rebases onto) the latest
-// upstream default branch, resolving conflicts with the implement agent.
-func (e *Engine) updateBranch(ctx context.Context, jc *jobCtx) error {
+// upstream default branch. Conflicts are resolved by the implement agent;
+// resolved reports that, so the caller can have the result reviewed.
+func (e *Engine) updateBranch(ctx context.Context, jc *jobCtx) (resolved bool, err error) {
 	job, prof := jc.job, jc.prof
 	if err := jc.gh.Fetch(ctx, job.Worktree, "origin", prof.DefaultBranch); err != nil {
-		return err
+		return false, err
 	}
 	base := "origin/" + prof.DefaultBranch
 	if prof.Update == "rebase" && prof.ForcePush {
 		if err := jc.gh.Rebase(ctx, job.Worktree, base); err != nil {
-			return block("rebase onto %s failed; resolve it by hand: %v", base, err)
+			return false, block("rebase onto %s failed; resolve it by hand: %v", base, err)
 		}
-		return nil
+		return false, nil
 	}
-	err := jc.gh.Merge(ctx, job.Worktree, base)
+	err = jc.gh.Merge(ctx, job.Worktree, base)
 	if errors.Is(err, ghx.ErrConflict) {
 		files, _ := jc.gh.ConflictFiles(ctx, job.Worktree)
 		_, err = e.change(ctx, jc, prompts.ImplementContext{Conflicts: files}, "Merge "+base)
-		return err
+		return err == nil, err
 	}
-	return err
+	return false, err
 }
 
 func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
 	if job.PR == 0 {
-		if err := e.updateBranch(ctx, jc); err != nil {
+		head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
 			return err
+		}
+		if job.ReviewedSHA != "" && head != job.ReviewedSHA {
+			job.Note(e.now(), "submit", "branch moved since the clean review (%s -> %s); reviewing again", short(job.ReviewedSHA), short(head))
+			job.Stage = "review"
+			return nil
+		}
+		resolved, err := e.updateBranch(ctx, jc)
+		if err != nil {
+			return err
+		}
+		if resolved {
+			job.Note(e.now(), "submit", "merge conflicts were resolved by an agent; reviewing again")
+			job.Stage = "review"
+			return nil
 		}
 		if out, err := e.verify(ctx, jc); err != nil {
 			return block("verify fails after merging %s: %v\n%s", prof.DefaultBranch, err, out)
+		}
+		// A clean merge of the base branch does not change what was reviewed.
+		if job.ReviewedSHA, err = jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
+			return err
 		}
 	}
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
@@ -603,12 +649,16 @@ func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
 	url := prof.ForkURL(e.Identity.Login)
 	if fetchURL, err := jc.gh.RemoteURL(ctx, job.Worktree, prof.ForkRemote); err == nil {
-		pushURL, err := jc.gh.RemotePushURL(ctx, job.Worktree, prof.ForkRemote)
+		pushURLs, err := jc.gh.RemotePushURLs(ctx, job.Worktree, prof.ForkRemote)
 		if err != nil {
 			return err
 		}
-		if url == "" || !sameRemote(fetchURL, url) || !sameRemote(pushURL, url) {
-			return block("remote %q points at %s (push %s), not the configured fork %s; fix the remote or profile.fork", prof.ForkRemote, fetchURL, pushURL, url)
+		ok := url != "" && sameRemote(fetchURL, url) && len(pushURLs) > 0
+		for _, p := range pushURLs {
+			ok = ok && sameRemote(p, url)
+		}
+		if !ok {
+			return block("remote %q points at %s (push %s), not the configured fork %s; fix the remote or profile.fork", prof.ForkRemote, fetchURL, strings.Join(pushURLs, ", "), url)
 		}
 		return e.setForkOwner(jc)
 	}
@@ -699,8 +749,10 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 	}
 	tmpl := ""
 	if prof.PRTemplate != "" {
-		if b, err := os.ReadFile(filepath.Join(job.Worktree, prof.PRTemplate)); err == nil {
+		if b, err := readInside(job.Worktree, prof.PRTemplate, 64*1024); err == nil {
 			tmpl = string(b)
+		} else {
+			job.Note(e.now(), "submit", "PR template not used: %v", err)
 		}
 	}
 	stat, _ := jc.gh.CommitsAhead(ctx, job.Worktree, "origin/"+prof.DefaultBranch)
@@ -723,6 +775,28 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 		title = title[:200]
 	}
 	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
+}
+
+// readInside reads root/rel after resolving symlinks, refusing anything that
+// resolves outside root, and reads at most max bytes.
+func readInside(root, rel string, max int64) ([]byte, error) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return nil, err
+	}
+	if r, err := filepath.Rel(realRoot, real); err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		return nil, fmt.Errorf("%s resolves outside the worktree", rel)
+	}
+	f, err := os.Open(real)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
 }
 
 func hasConflictMarkers(path string) bool {

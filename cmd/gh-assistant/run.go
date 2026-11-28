@@ -31,7 +31,14 @@ func (a *app) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if !*dryRun {
+		if *offline || *asJSON {
+			return usageError{"--offline and --json only apply to --dry-run"}
+		}
+		a.catalogTimeout = *timeout
 		return a.runPipeline(ctx, cfg, pos[0], *yes, *until)
+	}
+	if *yes || *until != "" {
+		return usageError{"--yes and --until do not apply to --dry-run"}
 	}
 	target, err := plan.ParseTarget(pos[0], cfg.Profiles)
 	if err != nil {

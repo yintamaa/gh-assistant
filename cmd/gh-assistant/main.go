@@ -59,6 +59,7 @@ type app struct {
 	stdin          io.Reader
 	interactive    bool
 	readbackDelay  time.Duration
+	catalogTimeout time.Duration
 	configPath     string
 	home           string
 	client         *ghx.Client

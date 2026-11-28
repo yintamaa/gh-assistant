@@ -51,19 +51,45 @@ func (a *app) engine(ctx context.Context, cfg *config.Loaded, yes bool, until st
 	}
 }
 
-// newJob creates a job with agents pinned now; later config edits only
-// affect new jobs.
+// requiredRoles must be pinned before a job is created; without them the
+// job could claim an issue it cannot implement or review.
+var requiredRoles = []string{"triage", "implement", "review"}
+
+// newJob creates a job with agents pinned now (later config edits only affect
+// new jobs). It runs under the job's lock and never overwrites an existing
+// job: a concurrent `run` or `watch` that created it first wins.
 func (a *app) newJob(ctx context.Context, cfg *config.Loaded, t plan.Target) (*state.Job, error) {
-	id := a.identity(ctx, cfg, true)
-	in := plan.Inputs{Config: cfg, Resolver: &agents.Catalogs{}, Store: state.Store{Dir: a.home}, Issues: a.client,
-		Login: id.Login, Author: id.author(), Machine: hostname()}
+	store := state.Store{Dir: a.home}
+	id := state.JobID(t.Repo, t.Issue)
+	unlock, err := store.Lock(id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if existing, err := store.Load(id); err == nil {
+		return &existing, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	ident := a.identity(ctx, cfg, true)
+	in := plan.Inputs{Config: cfg, Resolver: &agents.Catalogs{Timeout: a.catalogTimeout}, Store: store, Issues: a.client,
+		Login: ident.Login, Author: ident.author(), Machine: hostname()}
 	p, err := plan.Build(ctx, in, t)
 	if err != nil {
 		return nil, err
 	}
 	job := p.Job
+	var missing []string
+	for _, role := range requiredRoles {
+		if _, ok := job.Executions[role]; !ok {
+			missing = append(missing, role)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("no available agent for %s; check `gh assistant agents` and the agents config (nothing was saved)", strings.Join(missing, ", "))
+	}
 	job.Note(time.Now().UTC(), "triage", "queued with %d pinned roles", len(job.Executions))
-	if err := (state.Store{Dir: a.home}).Save(&job, time.Now().UTC()); err != nil {
+	if err := store.Save(&job, time.Now().UTC()); err != nil {
 		return nil, err
 	}
 	return &job, nil

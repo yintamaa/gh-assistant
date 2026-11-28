@@ -212,6 +212,12 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 	if err != nil {
 		return fmt.Errorf("read fork branch: %w", err)
 	}
+	id := "push-" + short(sha)
+	if in := job.Intent(id); in != nil && in.State == state.IntentDone && remoteSHA != sha {
+		// The fork branch moved after this sha was pushed (deleted or reset):
+		// the old receipt no longer describes GitHub, so push again.
+		job.RemoveIntent(id)
+	}
 	lease := ""
 	if remoteSHA != "" && remoteSHA != sha {
 		if err := jc.gh.Fetch(ctx, job.Worktree, prof.ForkRemote, job.Branch); err != nil {
@@ -225,7 +231,7 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 		}
 	}
 	_, err = e.write(ctx, job, writeOp{
-		id: "push-" + short(sha), kind: "push", target: prof.ForkRemote + ":" + job.Branch, expect: sha,
+		id: id, kind: "push", target: prof.ForkRemote + ":" + job.Branch, expect: sha,
 		readback: func(ctx context.Context) (string, bool, error) {
 			got, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, prof.ForkRemote, job.Branch)
 			return got, err == nil && got == sha, err

@@ -20,6 +20,19 @@ func (s Store) Lock(id string) (func(), error) {
 	if !idRe.MatchString(id) {
 		return nil, fmt.Errorf("invalid job id %q", id)
 	}
+	return s.lockFile(id)
+}
+
+// LockRepo takes the per-repository lock held while checking the claim limit
+// and posting a claim, so two jobs cannot both take the last slot.
+func (s Store) LockRepo(repo string) (func(), error) {
+	if !repoRe.MatchString(repo) {
+		return nil, fmt.Errorf("invalid repo id %q", repo)
+	}
+	return s.lockFile("repo-" + repo)
+}
+
+func (s Store) lockFile(id string) (func(), error) {
 	if err := os.MkdirAll(s.jobsDir(), 0o700); err != nil {
 		return nil, err
 	}

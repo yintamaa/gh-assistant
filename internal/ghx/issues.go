@@ -12,6 +12,10 @@ import (
 // Client reads GitHub through gh. Its Runner is always wrapped in ReadOnly.
 type Client struct {
 	runner Runner
+	// identity is prepended as "-c user.name=… -c user.email=…" to the git
+	// commands that create commits, so the user's repository config is never
+	// rewritten.
+	identity []string
 }
 
 // NewClient wraps runner in the read-only guard; nil means real processes.

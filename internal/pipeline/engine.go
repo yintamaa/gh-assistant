@@ -120,7 +120,8 @@ func (e *Engine) jobContext(job *state.Job) (*jobCtx, error) {
 	if !ok {
 		return nil, fmt.Errorf("job %s: no profile %q in the config", job.ID, job.Repo)
 	}
-	jc := &jobCtx{job: job, prof: prof, gh: ghx.NewGuardedClient(e.Runner, e.policy(prof, false)), checkout: prof.CheckoutDir(e.Cfg.Workdir())}
+	gh := ghx.NewGuardedClient(e.Runner, e.policy(prof, false)).WithIdentity(e.Identity.Name, e.Identity.Email)
+	jc := &jobCtx{job: job, prof: prof, gh: gh, checkout: prof.CheckoutDir(e.Cfg.Workdir())}
 	if e.AllowWrites {
 		jc.w = ghx.NewGuardedClient(e.Runner, e.policy(prof, true))
 	} else {
@@ -231,7 +232,19 @@ func (e *Engine) settle(job *state.Job, stage string, err error) error {
 	return e.save(job)
 }
 
+// worktreeStages act on the job's worktree.
+var worktreeStages = map[string]bool{"implement": true, "review": true, "submit": true, "babysit": true}
+
 func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
+	if worktreeStages[stage] || stage == "done" && fileExists(jc.job.Worktree) {
+		if !fileExists(jc.job.Worktree) {
+			return block("worktree %s is missing", jc.job.Worktree)
+		}
+		// The user may have switched or reused it while the job was paused.
+		if err := e.checkWorktree(ctx, jc); err != nil {
+			return err
+		}
+	}
 	switch stage {
 	case "triage":
 		return e.triage(ctx, jc)

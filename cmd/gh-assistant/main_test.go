@@ -104,6 +104,8 @@ func TestUsageErrors(t *testing.T) {
 		{"bind", "example/demo", "--dry-run", "--write"},
 		{"abandon", "demo#1"},
 		{"babysit", "a#1", "b#2"},
+		{"run", "demo#1", "--offline"},
+		{"run", "demo#1", "--dry-run", "--yes"},
 	}
 	for _, args := range cases {
 		if code, _, _ := runCLI(t, args...); code != 2 {

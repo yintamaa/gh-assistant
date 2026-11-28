@@ -51,13 +51,26 @@ func (c *Client) WorktreeRemove(ctx context.Context, checkout, path string) erro
 	return err
 }
 
-// SetIdentity sets the repo-local commit identity.
-func (c *Client) SetIdentity(ctx context.Context, dir, name, email string) error {
-	if _, err := c.git(ctx, dir, "config", "--local", "user.name", name); err != nil {
-		return err
+// WithIdentity returns a client whose commits (commit, merge, rebase) are
+// attributed to name <email>. The identity travels as -c options on each
+// command instead of being written into the repository's config, which a
+// linked worktree shares with the user's own checkout.
+func (c *Client) WithIdentity(name, email string) *Client {
+	cp := *c
+	cp.identity = nil
+	if validIdentity(name) && validIdentity(email) {
+		cp.identity = []string{"-c", "user.name=" + name, "-c", "user.email=" + email}
 	}
-	_, err := c.git(ctx, dir, "config", "--local", "user.email", email)
-	return err
+	return &cp
+}
+
+func validIdentity(v string) bool {
+	return v != "" && !strings.HasPrefix(v, "-") && !strings.ContainsAny(v, "\n\r\x00")
+}
+
+// gitAs runs a commit-creating git command with the client's identity.
+func (c *Client) gitAs(ctx context.Context, dir string, args ...string) (string, error) {
+	return c.git(ctx, dir, append(append([]string{}, c.identity...), args...)...)
 }
 
 // AddRemote adds the fork remote.
@@ -72,7 +85,7 @@ func (c *Client) Commit(ctx context.Context, dir, message string) error {
 		return err
 	}
 	return withBodyFile(message, func(path string) error {
-		_, err := c.git(ctx, dir, "commit", "-F", path)
+		_, err := c.gitAs(ctx, dir, "commit", "-F", path)
 		return err
 	})
 }
@@ -83,7 +96,7 @@ var ErrConflict = errors.New("merge conflict")
 // Merge merges ref with --no-edit. On conflicts it returns ErrConflict and
 // leaves the merge in progress so an agent can resolve it.
 func (c *Client) Merge(ctx context.Context, dir, ref string) error {
-	_, err := c.git(ctx, dir, "merge", "--no-edit", ref)
+	_, err := c.gitAs(ctx, dir, "merge", "--no-edit", ref)
 	if err != nil {
 		if files, _ := c.ConflictFiles(ctx, dir); len(files) > 0 {
 			return ErrConflict
@@ -100,7 +113,7 @@ func (c *Client) MergeAbort(ctx context.Context, dir string) error {
 
 // Rebase rebases onto ref (profiles with forcePush only).
 func (c *Client) Rebase(ctx context.Context, dir, ref string) error {
-	_, err := c.git(ctx, dir, "rebase", ref)
+	_, err := c.gitAs(ctx, dir, "rebase", ref)
 	return err
 }
 
@@ -160,9 +173,23 @@ func (c *Client) RemoteBranchSHA(ctx context.Context, dir, remote, branch string
 	return "", nil
 }
 
-// RemotePushURL returns the URL git push uses for remote (pushurl if set).
-func (c *Client) RemotePushURL(ctx context.Context, dir, remote string) (string, error) {
-	return c.git(ctx, dir, "remote", "get-url", "--push", remote)
+// RemotePushURLs returns every URL git push uses for remote (all pushurl
+// entries, or the url when none is set).
+func (c *Client) RemotePushURLs(ctx context.Context, dir, remote string) ([]string, error) {
+	out, err := c.git(ctx, dir, "remote", "get-url", "--push", "--all", remote)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// ConfigValue reads one raw git config value in dir ("" when unset).
+func (c *Client) ConfigValue(ctx context.Context, dir, key string) string {
+	out, err := c.git(ctx, dir, "config", "--get", key)
+	if err != nil {
+		return ""
+	}
+	return out
 }
 
 // WorktreeInfo returns the top-level directory, current branch and common
