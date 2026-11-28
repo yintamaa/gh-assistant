@@ -44,6 +44,8 @@ Commands:
   abandon <repo>#<issue> --reason TEXT
                                  post "Abandon:" on a live claim and stop the job
   watch [--once]                 scan for new issues and babysit open jobs until interrupted
+  serve [--addr 127.0.0.1:7777]  local web console: board, approvals, job details, repos, agents
+        [--open]
   version                        print the version
 
 Environment:
@@ -112,6 +114,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = a.abandon(ctx, rest)
 	case "watch":
 		err = a.watch(ctx, rest)
+	case "serve":
+		err = a.serve(ctx, rest)
 	case "version":
 		fmt.Fprintln(stdout, "gh-assistant", version)
 		return 0

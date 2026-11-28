@@ -1,0 +1,150 @@
+// gh-assistant console: shell, routing and polling. Views live in js/.
+import { h, clear } from './js/dom.js';
+import * as api from './js/api.js';
+import { ago } from './js/fmt.js';
+import { renderBoard } from './js/board.js';
+import { renderInbox } from './js/inbox.js';
+import { renderJob } from './js/job.js';
+import { renderRepos } from './js/repos.js';
+import { renderAgents } from './js/agents.js';
+import { renderWatch } from './js/watch.js';
+
+const POLL_MS = 4000;
+
+const routes = [
+  { id: 'board', path: '#/board', label: 'Board', title: 'Board', render: renderBoard, live: true },
+  { id: 'inbox', path: '#/inbox', label: 'Needs you', title: 'Needs you', render: renderInbox, live: true },
+  { id: 'repos', path: '#/repos', label: 'Repos', title: 'Repositories', render: renderRepos, live: false },
+  { id: 'agents', path: '#/agents', label: 'Agents', title: 'Agents', render: renderAgents, live: false },
+  { id: 'watch', path: '#/watch', label: 'Watch', title: 'Watch', render: renderWatch, live: true },
+];
+const jobRoute = { id: 'job', title: 'Job', render: renderJob, live: true };
+
+const ui = {};
+let overview = null;
+let session = null;
+let current = null; // { route, arg, refresh }
+let lastOK = 0;
+let timer = null;
+
+function parseHash() {
+  const hash = location.hash || '#/board';
+  const parts = hash.replace(/^#\//, '').split('/');
+  if (parts[0] === 'jobs' && parts[1]) return { route: jobRoute, arg: decodeURIComponent(parts[1]) };
+  const route = routes.find((r) => r.id === parts[0]) || routes[0];
+  return { route, arg: parts[1] ? decodeURIComponent(parts[1]) : '' };
+}
+
+function shell() {
+  ui.counts = {};
+  const nav = h('nav', { class: 'nav', 'aria-label': 'Sections' }, routes.map((r) => {
+    const count = h('span', { class: 'count', hidden: true });
+    ui.counts[r.id] = count;
+    return h('a', { href: r.path, 'data-route': r.id }, h('span', null, r.label), count);
+  }));
+  ui.nav = nav;
+  ui.version = h('div', { class: 'rail-foot' });
+  ui.title = h('h1');
+  ui.context = h('span', { class: 'context' });
+  ui.watch = h('span');
+  ui.fresh = h('span');
+  ui.view = h('main', { id: 'view', tabindex: '-1' });
+  const app = document.getElementById('app');
+  app.className = 'shell';
+  clear(app,
+    h('aside', { class: 'rail' },
+      h('div', { class: 'brand' }, h('strong', null, 'gh-assistant'), h('span', null, 'console')),
+      nav, ui.version),
+    h('div', { class: 'main' },
+      h('header', { class: 'topbar' }, ui.title, ui.context,
+        h('div', { class: 'right' }, ui.watch, ui.fresh,
+          h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, 'Refresh'))),
+      ui.view));
+}
+
+export function setContext(title, context) {
+  ui.title.textContent = title;
+  ui.context.textContent = context || '';
+  document.title = `${title} · gh-assistant`;
+}
+
+function paintChrome() {
+  const { route } = parseHash();
+  for (const a of ui.nav.querySelectorAll('a')) {
+    const on = a.dataset.route === route.id || (route.id === 'job' && a.dataset.route === 'board');
+    if (on) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  if (overview) {
+    const n = overview.needsYou;
+    ui.counts.inbox.hidden = n === 0;
+    ui.counts.inbox.textContent = String(n);
+    const w = overview.watch;
+    const dot = h('span', { class: `dot ${w.running ? 'on' : 'off'}` });
+    let words = 'watch not running';
+    if (w.running && w.status) words = `watch running · scanned ${ago(w.status.lastScan) || 'not yet'}`;
+    else if (w.found && w.status) words = `watch stopped ${ago(w.status.stoppedAt || w.status.heartbeatAt)}`;
+    clear(ui.watch, h('a', { href: '#/watch', class: 'muted' }, dot, words));
+  }
+  ui.fresh.textContent = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
+}
+
+async function tick(force) {
+  try {
+    overview = await api.get('/overview');
+    lastOK = Date.now();
+    if (current && (current.route.live || force) && current.refresh) await current.refresh(overview);
+  } catch (err) {
+    if (err.status === 401) return showLogin();
+    ui.fresh.textContent = 'cannot reach gh-assistant serve';
+  }
+  paintChrome();
+}
+
+function schedule() {
+  clearInterval(timer);
+  timer = setInterval(() => { if (!document.hidden) tick(false); }, POLL_MS);
+}
+
+async function navigate() {
+  const { route, arg } = parseHash();
+  setContext(route.title, '');
+  clear(ui.view, h('div', { class: 'empty' }, 'Loading…'));
+  current = { route, arg, refresh: null };
+  const ctx = { arg, overview, session, setContext, navigate: (hash) => { location.hash = hash; } };
+  try {
+    const refresh = await route.render(ui.view, ctx);
+    if (current && current.route === route && current.arg === arg) current.refresh = refresh || null;
+  } catch (err) {
+    if (err.status === 401) return showLogin();
+    clear(ui.view, h('div', { class: 'notice error' }, err.message));
+  }
+  paintChrome();
+}
+
+function showLogin() {
+  clearInterval(timer);
+  const app = document.getElementById('app');
+  app.className = '';
+  clear(app, h('div', { class: 'empty login' },
+    h('strong', null, 'Open the console from the URL that gh assistant serve printed'),
+    'The address carries a one-time token that starts your session. Run gh assistant serve again for a new one.'));
+}
+
+async function start() {
+  try {
+    session = await api.session();
+  } catch (err) {
+    return showLogin();
+  }
+  shell();
+  ui.version.textContent = `${session.version || 'dev'} · ${session.config || ''}`;
+  if (!location.hash) history.replaceState(null, '', '#/board');
+  try { overview = await api.get('/overview'); lastOK = Date.now(); } catch (_) { /* shown by tick */ }
+  window.addEventListener('hashchange', navigate);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(false); });
+  await navigate();
+  schedule();
+}
+
+start();

@@ -52,29 +52,8 @@ var updateMu sync.Mutex
 func Update(path, version string, fn func(*Config) error) (string, error) {
 	updateMu.Lock()
 	defer updateMu.Unlock()
-	data, current, err := ReadVersion(path)
+	data, current, out, _, err := apply(path, version, fn)
 	if err != nil {
-		return "", err
-	}
-	if version != AnyVersion && version != current {
-		return "", ErrChanged
-	}
-	cfg, err := decode(data)
-	if err != nil {
-		return "", err
-	}
-	if err := fn(&cfg); err != nil {
-		return "", err
-	}
-	if cfg.Repos == nil {
-		cfg.Repos = []string{}
-	}
-	out, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	out = append(out, '\n')
-	if _, err := Parse(out); err != nil {
 		return "", err
 	}
 	if bytes.Equal(out, data) {
@@ -84,6 +63,44 @@ func Update(path, version string, fn func(*Config) error) (string, error) {
 		return "", err
 	}
 	return Version(out), nil
+}
+
+// Preview returns what Update would produce (validated, with its warnings)
+// without writing anything.
+func Preview(path, version string, fn func(*Config) error) (*Loaded, error) {
+	_, _, _, l, err := apply(path, version, fn)
+	if l != nil {
+		l.Path, l.Exists = path, true
+	}
+	return l, err
+}
+
+func apply(path, version string, fn func(*Config) error) (data []byte, current string, out []byte, l *Loaded, err error) {
+	data, current, err = ReadVersion(path)
+	if err != nil {
+		return
+	}
+	if version != AnyVersion && version != current {
+		err = ErrChanged
+		return
+	}
+	cfg, err := decode(data)
+	if err != nil {
+		return
+	}
+	if err = fn(&cfg); err != nil {
+		return
+	}
+	if cfg.Repos == nil {
+		cfg.Repos = []string{}
+	}
+	out, err = json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return
+	}
+	out = append(out, '\n')
+	l, err = Parse(out)
+	return
 }
 
 // ProfileEdit changes the fields of a bound profile that are safe to edit

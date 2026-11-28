@@ -1,0 +1,88 @@
+// Agents: detected CLIs, live model catalogs and the role pools.
+import { h, clear } from './dom.js';
+import * as api from './api.js';
+import { ago } from './fmt.js';
+
+const ui = { flash: null, warnings: null, drafts: null };
+
+function panel(title, meta, ...body) {
+  return h('section', { class: 'panel' }, h('header', null, h('h2', null, title), meta ? h('span', { class: 'meta' }, meta) : null), ...body);
+}
+
+function providers(rep) {
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+    h('thead', null, h('tr', null, h('th', null, 'CLI'), h('th', null, 'Program'), h('th', null, 'Version'), h('th', null, 'Model catalog'))),
+    h('tbody', null, rep.providers.map((p) => h('tr', null,
+      h('td', null, h('strong', null, p.provider)),
+      h('td', { class: 'mono' }, p.command || h('span', { class: 'faint' }, p.error || 'not found')),
+      h('td', { class: 'mono' }, p.version || ''),
+      h('td', null, p.catalogError ? h('span', { class: 'state-mismatch' }, p.catalogError)
+        : p.models && p.models.length ? h('div', { class: 'models' }, p.models.map((m) => h('code', { title: m.name || '' }, m.id + (m.default ? ' (default)' : ''))))
+          : h('span', { class: 'faint' }, p.command ? 'no models' : 'CLI not installed')))))));
+}
+
+function pools(rep, reload) {
+  if (!ui.drafts) ui.drafts = { ...rep.pools };
+  const rows = rep.roles.map((r) => {
+    const input = h('input', { type: 'text', value: ui.drafts[r.role] || '', class: 'mono', 'aria-label': `${r.role} pool`, placeholder: 'provider:model@effort, …',
+      on: { input: (e) => { ui.drafts[r.role] = e.target.value; ui.warnings = null; } } });
+    return h('div', { class: 'pool-row' },
+      h('div', { class: 'role' }, r.role),
+      h('div', { class: 'stack' },
+        input,
+        h('div', { class: 'entries' },
+          r.entries.length ? r.entries.map((e) => e.execution
+            ? h('div', { class: 'ok' }, 'available  ', h('span', { class: 'mono' }, formatRef(e.ref)), r.pinned && formatRef(e.ref) === formatPinned(r.pinned) ? h('span', { class: 'faint' }, '  pinned for new jobs') : null)
+            : h('div', { class: 'no' }, 'unavailable  ', h('span', { class: 'mono' }, formatRef(e.ref)), h('span', { class: 'faint' }, `  ${e.error}`)))
+            : h('div', { class: 'faint' }, 'empty: jobs cannot run this stage'))));
+  });
+  const submit = async (accept) => {
+    ui.flash = null;
+    try {
+      const res = await api.post('/agents/pools', { version: rep.version, pools: ui.drafts, acceptWarnings: Boolean(accept) });
+      ui.flash = { text: res.warnings && res.warnings.length ? 'Saved with warnings.' : 'Saved to the config file.' };
+      ui.warnings = null;
+      ui.drafts = null;
+    } catch (err) {
+      if (err.status === 409 && err.body.warnings) ui.warnings = err.body.warnings;
+      else ui.flash = { kind: 'error', text: err.message };
+    }
+    await reload();
+  };
+  return panel('Role pools', 'tried in order; checked against the live catalogs',
+    h('div', null, rows),
+    h('div', { class: 'body stack' },
+      h('div', { class: 'hint' }, 'Entries are provider:model or provider:model@effort, comma-separated, at most 8. Effort is minimal to xhigh for codex and low to max for claude. Jobs keep the agents pinned when they were queued.'),
+      ui.warnings ? h('div', { class: 'notice warn' }, 'These pools have warnings:', h('ul', null, ui.warnings.map((w) => h('li', null, w)))) : null,
+      ui.flash ? h('div', { class: `notice ${ui.flash.kind || ''}`, role: 'status' }, ui.flash.text) : null,
+      h('div', { class: 'actions' },
+        ui.warnings ? h('button', { class: 'btn danger', type: 'button', on: { click: () => submit(true) } }, 'Save anyway') : h('button', { class: 'btn primary', type: 'button', on: { click: () => submit(false) } }, 'Save pools'),
+        h('button', { class: 'btn quiet', type: 'button', on: { click: () => { ui.drafts = null; ui.warnings = null; reload(); } } }, 'Reset'))));
+}
+
+function formatRef(r) {
+  return `${r.provider}:${r.model}${r.effort ? '@' + r.effort : ''}`;
+}
+
+function formatPinned(e) {
+  return `${e.provider}:${e.model}${e.effort ? '@' + e.effort : ''}`;
+}
+
+export async function renderAgents(root, ctx) {
+  ctx.setContext('Agents', 'reading model catalogs…');
+  let rep = await api.get('/agents');
+  const reload = async (refresh) => { rep = await api.get(`/agents${refresh ? '?refresh=1' : ''}`); draw(); };
+  const draw = () => {
+    ctx.setContext('Agents', `detected ${ago(rep.detectedAt)}${rep.config ? ' · ' + rep.config : ''}`);
+    clear(root, h('div', { class: 'stack' },
+      rep.configError ? h('div', { class: 'notice error' }, rep.configError) : null,
+      rep.warnings && rep.warnings.length ? h('div', { class: 'notice warn' }, 'Config warnings', h('ul', null, rep.warnings.map((w) => h('li', null, w)))) : null,
+      h('section', { class: 'panel' },
+        h('header', null, h('h2', null, 'Agent CLIs'), h('span', { class: 'meta' }, 'models are read live from each CLI; nothing is guessed'),
+          h('div', { class: 'tools' }, h('button', { class: 'btn small', type: 'button', on: { click: async (e) => { e.target.disabled = true; e.target.textContent = 'Detecting…'; await reload(true); } } }, 'Detect again'))),
+        providers(rep)),
+      rep.configError ? null : pools(rep, () => reload(false))));
+  };
+  draw();
+  return null;
+}

@@ -126,3 +126,17 @@ func TestBindFailsCleanlyOffline(t *testing.T) {
 		t.Fatal("config written after a failed bind")
 	}
 }
+
+func TestServeRefusesNonLoopbackWithoutAllowRemote(t *testing.T) {
+	t.Setenv("GH_ASSISTANT_HOME", t.TempDir())
+	for _, args := range [][]string{
+		{"serve", "--addr", "0.0.0.0:0"},
+		{"serve", "--addr", "192.0.2.1:7777"},
+		{"serve", "--allow-remote=false", "--addr", "[::]:0"},
+	} {
+		code, _, errOut := runCLI(t, args...)
+		if code != 2 || !strings.Contains(errOut, "not a loopback address") {
+			t.Fatalf("%v: code=%d stderr=%q", args, code, errOut)
+		}
+	}
+}
