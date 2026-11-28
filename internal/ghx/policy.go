@@ -223,6 +223,10 @@ func checkLocalGit(args []string, p Policy, refuse func(string) error) error {
 				if len(args) == 4 && !strings.HasPrefix(args[2], "-") && validBranch(args[3]) {
 					return nil
 				}
+				// worktree add --detach <path> <start>
+				if len(args) == 5 && args[2] == "--detach" && !strings.HasPrefix(args[3], "-") && validBranch(strings.TrimPrefix(args[4], "origin/")) {
+					return nil
+				}
 			case "remove":
 				if len(args) == 3 && !strings.HasPrefix(args[2], "-") {
 					return nil

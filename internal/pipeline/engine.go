@@ -148,6 +148,11 @@ func nextStage(stage string) string {
 // Run drives job from its current stage until it finishes, blocks, waits
 // for a gate, reaches Until, or (in babysit) completes one pass.
 func (e *Engine) Run(ctx context.Context, job *state.Job) error {
+	unlock, err := e.lockFresh(job)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err
@@ -173,6 +178,9 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 				job.Stage = nextStage(stage)
 				if err := e.save(job); err != nil {
 					return err
+				}
+				if stage == e.Until {
+					return nil
 				}
 				continue
 			}
@@ -267,6 +275,11 @@ func (e *Engine) summary(jc *jobCtx, stage string) string {
 // Abandon gives up on a job: posts "Abandon:" if a claim is live, and marks
 // the job abandoned. The worktree is kept.
 func (e *Engine) Abandon(ctx context.Context, job *state.Job, reason string) error {
+	unlock, err := e.lockFresh(job)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err
@@ -280,6 +293,26 @@ func (e *Engine) Abandon(ctx context.Context, job *state.Job, reason string) err
 	job.Status, job.Reason, job.Outcome = state.StatusAbandoned, reason, "abandoned"
 	job.Note(e.now(), job.Stage, "abandoned: %s", reason)
 	return e.save(job)
+}
+
+// lockFresh takes the job's cross-process lock and reloads the job from disk,
+// so a stale in-memory copy never overwrites newer state (receipts written by
+// another process).
+func (e *Engine) lockFresh(job *state.Job) (func(), error) {
+	unlock, err := e.Store.Lock(job.ID)
+	if err != nil {
+		return nil, err
+	}
+	fresh, err := e.Store.Load(job.ID)
+	switch {
+	case err == nil:
+		*job = fresh
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 func fileExists(path string) bool {

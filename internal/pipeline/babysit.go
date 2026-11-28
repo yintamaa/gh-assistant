@@ -95,18 +95,22 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 	if len(failing) == 0 {
 		return nil
 	}
+	// Without the base branch's results there is no evidence either way:
+	// return the error and classify on a later pass.
 	baseFailed := map[string]string{}
-	if shas, err := jc.gh.CommitSHAs(ctx, job.Upstream, prof.DefaultBranch, 5); err == nil {
-		for _, sha := range shas {
-			baseRuns, err := jc.gh.CheckRuns(ctx, job.Upstream, sha)
-			if err != nil {
-				continue
-			}
-			for _, r := range baseRuns {
-				if failed(r) {
-					if _, seen := baseFailed[r.Name]; !seen {
-						baseFailed[r.Name] = sha
-					}
+	shas, err := jc.gh.CommitSHAs(ctx, job.Upstream, prof.DefaultBranch, 5)
+	if err != nil {
+		return fmt.Errorf("read recent %s commits: %w", prof.DefaultBranch, err)
+	}
+	for _, sha := range shas {
+		baseRuns, err := jc.gh.CheckRuns(ctx, job.Upstream, sha)
+		if err != nil {
+			return fmt.Errorf("read checks of %s: %w", short(sha), err)
+		}
+		for _, r := range baseRuns {
+			if failed(r) {
+				if _, seen := baseFailed[r.Name]; !seen {
+					baseFailed[r.Name] = sha
 				}
 			}
 		}
@@ -127,8 +131,17 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 			log, _ = jc.gh.FailedRunLog(ctx, job.Upstream, m[1])
 		}
 		job.Note(e.now(), "babysit", "check %s fails only on this branch: asking implement to fix", r.Name)
+		before, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
 		if _, err := e.change(ctx, jc, prompts.ImplementContext{CheckName: r.Name, CheckLog: log}, "fix: "+r.Name+" check"); err != nil {
 			return err
+		}
+		if after, err := jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
+			return err
+		} else if after == before {
+			return block("the implement agent made no change for the failing check %s", r.Name)
 		}
 		if err := e.push(ctx, jc); err != nil {
 			return err

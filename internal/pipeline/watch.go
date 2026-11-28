@@ -60,7 +60,7 @@ func (e *Engine) scanOnce(ctx context.Context, opt WatchOptions) {
 		have[j.ID] = true
 	}
 	limit := e.Cfg.Config.Limits.ScanIssues
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 {
 		limit = 100
 	}
 	grace := time.Duration(e.Cfg.Config.Watch.GraceSeconds) * time.Second
@@ -78,18 +78,21 @@ func (e *Engine) scanOnce(ctx context.Context, opt WatchOptions) {
 			if !c.Eligible() || c.Seen || have[state.JobID(repo, c.Number)] {
 				continue
 			}
-			reported = append(reported, c)
 			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
 			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
 				job, err := opt.NewJob(ctx, repo, c.Number)
 				if err != nil {
+					// Not marked seen: the next scan retries it.
 					e.printf("watch: create job for #%d: %v", c.Number, err)
 					continue
 				}
+				reported = append(reported, c)
 				if err := e.Run(ctx, job); err != nil {
 					e.printf("watch: %s: %v", job.ID, err)
 				}
+				continue
 			}
+			reported = append(reported, c)
 		}
 		if len(reported) > 0 {
 			scan.MarkSeen(&seen, reported)
@@ -126,6 +129,11 @@ func (e *Engine) babysitOnce(ctx context.Context) {
 
 // Maintain renews a job's claim if it is due, without running any stage.
 func (e *Engine) Maintain(ctx context.Context, job *state.Job) error {
+	unlock, err := e.lockFresh(job)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	jc, err := e.jobContext(job)
 	if err != nil {
 		return err

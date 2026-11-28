@@ -186,6 +186,7 @@ type PRInfo struct {
 	Number      int    `json:"number"`
 	URL         string `json:"url"`
 	State       string `json:"state"`
+	BaseRefName string `json:"baseRefName"`
 	HeadRefName string `json:"headRefName"`
 	HeadRefOid  string `json:"headRefOid"`
 	HeadOwner   struct {
@@ -193,10 +194,11 @@ type PRInfo struct {
 	} `json:"headRepositoryOwner"`
 }
 
-// FindPR returns the PR in repo whose head is headOwner:branch, in any state.
-func (c *Client) FindPR(ctx context.Context, repo, headOwner, branch string) (*PRInfo, error) {
+// FindPRs returns the PRs in repo (any state) whose head is
+// headOwner:branch.
+func (c *Client) FindPRs(ctx context.Context, repo, headOwner, branch string) ([]PRInfo, error) {
 	out, err := c.runner.Run(ctx, "", "gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20",
-		"--json", "number,url,state,headRefName,headRefOid,headRepositoryOwner")
+		"--json", "number,url,state,baseRefName,headRefName,headRefOid,headRepositoryOwner")
 	if err != nil {
 		return nil, err
 	}
@@ -204,12 +206,13 @@ func (c *Client) FindPR(ctx context.Context, repo, headOwner, branch string) (*P
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return nil, fmt.Errorf("decode pr list: %w", err)
 	}
-	for i := range prs {
-		if prs[i].HeadRefName == branch && strings.EqualFold(prs[i].HeadOwner.Login, headOwner) {
-			return &prs[i], nil
+	var mine []PRInfo
+	for _, pr := range prs {
+		if pr.HeadRefName == branch && strings.EqualFold(pr.HeadOwner.Login, headOwner) {
+			mine = append(mine, pr)
 		}
 	}
-	return nil, nil
+	return mine, nil
 }
 
 // CheckRun is one status check on a commit.
@@ -230,11 +233,26 @@ func (c *Client) CheckRuns(ctx context.Context, repo, ref string) ([]CheckRun, e
 	if !validBranch(ref) && !shaRe.MatchString(ref) {
 		return nil, fmt.Errorf("invalid ref %q", ref)
 	}
-	var resp struct {
-		CheckRuns []CheckRun `json:"check_runs"`
+	endpoint := fmt.Sprintf("repos/%s/%s/commits/%s/check-runs?per_page=100", owner, name, ref)
+	data, err := c.runner.Run(ctx, "", "gh", "api", "--paginate", endpoint)
+	if err != nil {
+		return nil, err
 	}
-	err = c.getJSON(ctx, fmt.Sprintf("repos/%s/%s/commits/%s/check-runs?per_page=100", owner, name, ref), &resp)
-	return resp.CheckRuns, err
+	// --paginate prints one object per page.
+	var out []CheckRun
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	for {
+		var page struct {
+			CheckRuns []CheckRun `json:"check_runs"`
+		}
+		if err := dec.Decode(&page); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", endpoint, err)
+		}
+		out = append(out, page.CheckRuns...)
+	}
+	return out, nil
 }
 
 // PRStatus is what babysit reads about a PR.

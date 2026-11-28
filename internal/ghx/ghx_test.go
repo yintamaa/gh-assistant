@@ -184,6 +184,7 @@ func TestPipelineWriteShapes(t *testing.T) {
 		{"gh", "pr", "comment", "100", "--repo", "example/demo", "--body-file", "/tmp/b.md"},
 		{"gh", "pr", "create", "--repo", "example/demo", "--base", "main", "--head", "me:fix/1-x", "--title", "fix: x", "--body-file", "/tmp/b.md"},
 		{"git", "worktree", "add", "-b", "fix/1-x", "/w/demo-1", "origin/main"},
+		{"git", "worktree", "add", "--detach", "/w/demo-triage-1", "origin/main"},
 		{"git", "config", "--local", "user.email", "me@example.com"},
 		{"git", "remote", "add", "fork", "git@github.com:me/demo.git"},
 		{"git", "commit", "-F", "/tmp/msg"},

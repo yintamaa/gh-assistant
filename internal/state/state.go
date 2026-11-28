@@ -129,30 +129,33 @@ type Job struct {
 	// Executions are pinned per role when the job is queued.
 	Executions map[string]agents.Execution   `json:"executions"`
 	Fallbacks  map[string][]agents.Execution `json:"fallbacks,omitempty"`
-	Worktree   string                        `json:"worktree"`
-	Branch     string                        `json:"branch"`
-	ClaimText  string                        `json:"claimText,omitempty"`
-	Verify     []string                      `json:"verify,omitempty"`
-	PRTemplate string                        `json:"prTemplate,omitempty"`
-	PR         int                           `json:"pr,omitempty"`
-	PRURL      string                        `json:"prURL,omitempty"`
-	ForkOwner  string                        `json:"forkOwner,omitempty"`
-	HeadSHA    string                        `json:"headSHA,omitempty"`
-	Rounds     int                           `json:"reviewRounds,omitempty"`
-	Log        string                        `json:"log,omitempty"`
-	Triage     *Triage                       `json:"triage,omitempty"`
-	Claim      *ClaimState                   `json:"claim,omitempty"`
-	Findings   []Finding                     `json:"findings,omitempty"`
-	Summary    string                        `json:"summary,omitempty"`
-	CommitMsg  string                        `json:"commitMessage,omitempty"`
-	PRTitle    string                        `json:"prTitle,omitempty"`
-	Intents    []Intent                      `json:"intents,omitempty"`
-	Attempts   []Attempt                     `json:"attempts,omitempty"`
-	Events     []Event                       `json:"events,omitempty"`
-	Babysit    *BabysitState                 `json:"babysit,omitempty"`
-	Outcome    string                        `json:"outcome,omitempty"`
-	CreatedAt  time.Time                     `json:"createdAt"`
-	UpdatedAt  time.Time                     `json:"updatedAt"`
+	// Implementer is the agent that last changed the code; review prefers
+	// agents other than it.
+	Implementer *agents.Execution `json:"implementer,omitempty"`
+	Worktree    string            `json:"worktree"`
+	Branch      string            `json:"branch"`
+	ClaimText   string            `json:"claimText,omitempty"`
+	Verify      []string          `json:"verify,omitempty"`
+	PRTemplate  string            `json:"prTemplate,omitempty"`
+	PR          int               `json:"pr,omitempty"`
+	PRURL       string            `json:"prURL,omitempty"`
+	ForkOwner   string            `json:"forkOwner,omitempty"`
+	HeadSHA     string            `json:"headSHA,omitempty"`
+	Rounds      int               `json:"reviewRounds,omitempty"`
+	Log         string            `json:"log,omitempty"`
+	Triage      *Triage           `json:"triage,omitempty"`
+	Claim       *ClaimState       `json:"claim,omitempty"`
+	Findings    []Finding         `json:"findings,omitempty"`
+	Summary     string            `json:"summary,omitempty"`
+	CommitMsg   string            `json:"commitMessage,omitempty"`
+	PRTitle     string            `json:"prTitle,omitempty"`
+	Intents     []Intent          `json:"intents,omitempty"`
+	Attempts    []Attempt         `json:"attempts,omitempty"`
+	Events      []Event           `json:"events,omitempty"`
+	Babysit     *BabysitState     `json:"babysit,omitempty"`
+	Outcome     string            `json:"outcome,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
 }
 
 // maxEvents bounds the history kept in the job file.

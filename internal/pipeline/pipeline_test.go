@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -638,6 +639,118 @@ func TestAbandonPostsOnce(t *testing.T) {
 	w := e.readWorld()
 	if job.Status != state.StatusAbandoned || countMarker(w, "abandon") != 1 || !strings.HasPrefix(w.Comments[len(w.Comments)-1].Body, "Abandon: out of time") {
 		t.Fatalf("status=%s comments=%+v", job.Status, w.Comments)
+	}
+}
+
+func TestConcurrentRunIsRefused(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	unlock, err := e.eng.Store.Lock(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := e.eng.Run(context.Background(), job); !errors.Is(err, state.ErrLocked) {
+		t.Fatalf("err=%v", err)
+	}
+	if len(e.readWorld().Calls) != 0 {
+		t.Fatal("locked job touched GitHub")
+	}
+}
+
+func TestStaleInMemoryJobIsReloaded(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "claim"
+	stale := *job
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	// Another caller still holds the old copy (stage triage, no receipt).
+	if err := e.eng.Run(context.Background(), &stale); err != nil {
+		t.Fatal(err)
+	}
+	if n := countMarker(e.readWorld(), "claim"); n != 1 {
+		t.Fatalf("claim posted %d times", n)
+	}
+}
+
+func TestForkRemoteMustMatchProfile(t *testing.T) {
+	e := newEnv(t, "")
+	gitRun(t, e.checkout, "remote", "add", "fork", "https://github.com/someone-else/demo.git")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not the configured fork") || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestForeignWorktreeIsNotTakenOver(t *testing.T) {
+	e := newEnv(t, "")
+	gitRun(t, e.checkout, "worktree", "add", "-q", "-b", "my-own-branch", e.worktree, "origin/main")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Stage != "worktree" || job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not this job's worktree") {
+		t.Fatalf("stage=%s status=%s reason=%s", job.Stage, job.Status, job.Reason)
+	}
+	if e.readAgents().ImplementCalls != 0 {
+		t.Fatal("implement ran in a foreign worktree")
+	}
+}
+
+func TestConflictsAreResolvedAndMerged(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	// Upstream changes the same file meanwhile.
+	up := filepath.Join(e.root, "up-clone")
+	gitRun(t, e.root, "clone", "-q", filepath.Join(e.root, "upstream.git"), up)
+	if err := os.WriteFile(filepath.Join(up, "fix.txt"), []byte("upstream line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, up, "add", "-A")
+	gitRun(t, up, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "upstream")
+	gitRun(t, up, "push", "-q", "origin", "main")
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Stage != "babysit" || job.PR == 0 {
+		t.Fatalf("stage=%s status=%s reason=%s", job.Stage, job.Status, job.Reason)
+	}
+	parents := strings.Fields(gitRun(t, job.Worktree, "log", "-1", "--format=%P"))
+	if len(parents) != 2 {
+		t.Fatalf("HEAD is not a merge commit: %v", parents)
+	}
+	if strings.Contains(gitRun(t, job.Worktree, "show", "HEAD:fix.txt"), "<<<<<<<") {
+		t.Fatal("conflict markers committed")
+	}
+}
+
+func TestUnreadableCodexReviewIsNotClean(t *testing.T) {
+	e := newEnv(t, "")
+	e.writeAgents(agentWorld{Fit: true, Reviews: []int{-1}})
+	job := e.newJob()
+	job.Executions["review"] = job.Executions["implement"] // codex reviewer, no fallback
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || job.Stage != "review" || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("stage=%s status=%s reason=%s", job.Stage, job.Status, job.Reason)
 	}
 }
 

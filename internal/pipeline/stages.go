@@ -51,6 +51,9 @@ func candidates(job *state.Job, role string) []agents.Execution {
 	out = append(out, job.Fallbacks[role]...)
 	if role == "review" {
 		impl := job.Executions["implement"]
+		if job.Implementer != nil {
+			impl = *job.Implementer
+		}
 		var diff, same []agents.Execution
 		for _, e := range out {
 			if e.Provider == impl.Provider && e.Model == impl.Model {
@@ -148,9 +151,25 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 	if err := e.ensureCheckout(ctx, jc); err != nil {
 		return err
 	}
+	// Triage reads a throwaway detached worktree at origin/<default>, not the
+	// checkout, whose working tree may be stale or on the user's own branch.
+	snapshot := fmt.Sprintf("%s-triage-%d", jc.checkout, job.Issue)
+	if fileExists(snapshot) {
+		if err := jc.gh.WorktreeRemove(ctx, jc.checkout, snapshot); err != nil {
+			return block("stale triage snapshot %s could not be removed: %v", snapshot, err)
+		}
+	}
+	if err := jc.gh.WorktreeAddDetached(ctx, jc.checkout, snapshot, "origin/"+jc.prof.DefaultBranch); err != nil {
+		return err
+	}
+	defer func() {
+		if err := jc.gh.WorktreeRemove(ctx, jc.checkout, snapshot); err != nil {
+			job.Note(e.now(), "triage", "could not remove snapshot %s: %v", snapshot, err)
+		}
+	}()
 	prompt := prompts.Triage(prompts.Issue{Repo: job.Upstream, Number: job.Issue, Title: is.Title, Body: is.Body}, jc.promptProfile())
 	var t state.Triage
-	if _, err := e.agent(ctx, jc, "triage", agents.Task{Dir: jc.checkout, Prompt: prompt, Schema: prompts.TriageSchema}, &t); err != nil {
+	if _, err := e.agent(ctx, jc, "triage", agents.Task{Dir: snapshot, Prompt: prompt, Schema: prompts.TriageSchema}, &t); err != nil {
 		return err
 	}
 	job.Triage = &t
@@ -260,9 +279,11 @@ func (e *Engine) worktree(ctx context.Context, jc *jobCtx) error {
 		return err
 	}
 	if fileExists(job.Worktree) {
-		head, err := jc.gh.RevParse(ctx, job.Worktree, "HEAD")
-		if err != nil || head == "" {
-			return block("%s exists but is not a usable git worktree", job.Worktree)
+		if err := e.checkWorktree(ctx, jc); err != nil {
+			return err
+		}
+		if dirty, err := jc.gh.Dirty(ctx, job.Worktree); err != nil || dirty {
+			return block("%s has uncommitted changes; not taking it over", job.Worktree)
 		}
 	} else {
 		if err := os.MkdirAll(filepath.Dir(job.Worktree), 0o755); err != nil {
@@ -304,9 +325,11 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 	var ans implementAnswer
 	for attempt := 1; ; attempt++ {
 		prompt := prompts.Implement(e.issueFor(ctx, jc), jc.promptProfile(), ctxt)
-		if _, err := e.agent(ctx, jc, "implement", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ImplementSchema, Write: true}, &ans); err != nil {
+		used, err := e.agent(ctx, jc, "implement", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ImplementSchema, Write: true}, &ans)
+		if err != nil {
 			return ans, err
 		}
+		job.Implementer = &used
 		out, err := e.verify(ctx, jc)
 		if err == nil {
 			break
@@ -316,8 +339,13 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 		}
 		ctxt.VerifyFailure = out
 	}
-	if files, _ := jc.gh.ConflictFiles(ctx, job.Worktree); len(files) > 0 {
-		return ans, block("conflicts remain in %s", strings.Join(files, ", "))
+	// The agent only edits files; the pipeline checks that conflict markers
+	// are gone, then stages everything (which marks the paths resolved) and
+	// concludes the merge with the commit below.
+	for _, f := range ctxt.Conflicts {
+		if hasConflictMarkers(filepath.Join(job.Worktree, f)) {
+			return ans, block("conflict markers remain in %s", f)
+		}
 	}
 	msg := strings.TrimSpace(ans.CommitMessage)
 	if msg == "" {
@@ -327,7 +355,8 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 	if err != nil {
 		return ans, err
 	}
-	if dirty {
+	merging, _ := jc.gh.RevParse(ctx, job.Worktree, "MERGE_HEAD")
+	if dirty || merging != "" {
 		if err := jc.gh.Commit(ctx, job.Worktree, msg+"\n"); err != nil {
 			return ans, err
 		}
@@ -378,11 +407,19 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
 	}
+	noauth, err := os.MkdirTemp("", "gh-assistant-noauth-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(noauth)
 	for i, cmdline := range jc.prof.Verify {
 		vctx, cancel := context.WithTimeout(ctx, timeout)
 		cmd := exec.CommandContext(vctx, "sh", "-c", cmdline)
 		cmd.Dir = job.Worktree
 		cmd.WaitDelay = 5 * time.Second
+		// Repository scripts are third-party code: run them without GitHub
+		// credentials.
+		cmd.Env = agents.SafeEnv(noauth)
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()
@@ -564,10 +601,17 @@ func quoteList(items []string) string {
 // fork is never created here: that needs `gh repo fork`, which the user runs.
 func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
-	if _, err := jc.gh.RemoteURL(ctx, job.Worktree, prof.ForkRemote); err == nil {
+	url := prof.ForkURL(e.Identity.Login)
+	if fetchURL, err := jc.gh.RemoteURL(ctx, job.Worktree, prof.ForkRemote); err == nil {
+		pushURL, err := jc.gh.RemotePushURL(ctx, job.Worktree, prof.ForkRemote)
+		if err != nil {
+			return err
+		}
+		if url == "" || !sameRemote(fetchURL, url) || !sameRemote(pushURL, url) {
+			return block("remote %q points at %s (push %s), not the configured fork %s; fix the remote or profile.fork", prof.ForkRemote, fetchURL, pushURL, url)
+		}
 		return e.setForkOwner(jc)
 	}
-	url := prof.ForkURL(e.Identity.Login)
 	if url == "" {
 		return block("no fork URL: set profile.fork or let gh-assistant read your GitHub login")
 	}
@@ -613,11 +657,18 @@ func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
 	receipt, err := e.write(ctx, job, writeOp{
 		id: "pr-create", kind: "pr-create", target: job.Upstream + " " + head,
 		readback: func(ctx context.Context) (string, bool, error) {
-			pr, err := jc.gh.FindPR(ctx, job.Upstream, job.ForkOwner, job.Branch)
-			if err != nil || pr == nil {
+			prs, err := jc.gh.FindPRs(ctx, job.Upstream, job.ForkOwner, job.Branch)
+			if err != nil {
 				return "", false, err
 			}
-			return fmt.Sprintf("%d %s", pr.Number, pr.URL), true, nil
+			// A closed PR that once used the same branch is history, not the
+			// PR this job opens.
+			for _, pr := range prs {
+				if pr.State == "OPEN" && pr.BaseRefName == prof.DefaultBranch {
+					return fmt.Sprintf("%d %s", pr.Number, pr.URL), true, nil
+				}
+			}
+			return "", false, nil
 		},
 		perform: func(ctx context.Context) (string, error) {
 			return jc.w.CreatePR(ctx, job.Upstream, prof.DefaultBranch, head, title, body, false)
@@ -672,6 +723,62 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 		title = title[:200]
 	}
 	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
+}
+
+func hasConflictMarkers(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "<<<<<<< ") || strings.HasPrefix(line, ">>>>>>> ") || line == "=======" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkWorktree makes sure an existing directory is this job's worktree: a
+// worktree of the checkout, rooted at the path, on the job's branch.
+func (e *Engine) checkWorktree(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	top, branch, common, err := jc.gh.WorktreeInfo(ctx, job.Worktree)
+	if err != nil {
+		return block("%s exists but is not a git worktree: %v", job.Worktree, err)
+	}
+	_, _, checkoutCommon, err := jc.gh.WorktreeInfo(ctx, jc.checkout)
+	if err != nil {
+		return err
+	}
+	if !samePath(top, job.Worktree) || !samePath(common, checkoutCommon) || branch != job.Branch {
+		return block("%s is not this job's worktree (top %s, branch %s); move it away or remove it", job.Worktree, top, branch)
+	}
+	return nil
+}
+
+func samePath(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ra == rb
+}
+
+// sameRemote compares git URLs ignoring scheme, case and a trailing ".git".
+func sameRemote(a, b string) bool {
+	norm := func(u string) string {
+		u = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(u), "/"), ".git")
+		if strings.Contains(u, "github.com") {
+			u = strings.ToLower(u)
+			u = strings.TrimPrefix(u, "https://")
+			u = strings.TrimPrefix(u, "ssh://")
+			u = strings.TrimPrefix(u, "git@")
+			u = strings.Replace(u, ":", "/", 1)
+		}
+		return u
+	}
+	return norm(a) == norm(b)
 }
 
 func hasIssueRef(matches [][]string, issue int) bool {

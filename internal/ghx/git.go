@@ -160,6 +160,31 @@ func (c *Client) RemoteBranchSHA(ctx context.Context, dir, remote, branch string
 	return "", nil
 }
 
+// RemotePushURL returns the URL git push uses for remote (pushurl if set).
+func (c *Client) RemotePushURL(ctx context.Context, dir, remote string) (string, error) {
+	return c.git(ctx, dir, "remote", "get-url", "--push", remote)
+}
+
+// WorktreeInfo returns the top-level directory, current branch and common
+// git directory of the repository containing dir.
+func (c *Client) WorktreeInfo(ctx context.Context, dir string) (top, branch, common string, err error) {
+	if top, err = c.git(ctx, dir, "rev-parse", "--show-toplevel"); err != nil {
+		return
+	}
+	if branch, err = c.git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
+		return
+	}
+	common, err = c.git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return
+}
+
+// WorktreeAddDetached creates a detached, throwaway worktree at start (used
+// as a clean read-only snapshot for triage).
+func (c *Client) WorktreeAddDetached(ctx context.Context, checkout, path, start string) error {
+	_, err := c.git(ctx, checkout, "worktree", "add", "--detach", path, start)
+	return err
+}
+
 // Exists reports whether path exists.
 func Exists(path string) bool {
 	_, err := os.Stat(path)

@@ -1,0 +1,34 @@
+//go:build !unix
+
+package state
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// ErrLocked means another process holds the job's lock.
+var ErrLocked = errors.New("job is being handled by another gh-assistant process")
+
+// Lock takes an exclusive lock on job id by creating a lock file. A crash can
+// leave the file behind; delete it by hand after checking no process runs.
+func (s Store) Lock(id string) (func(), error) {
+	if !idRe.MatchString(id) {
+		return nil, fmt.Errorf("invalid job id %q", id)
+	}
+	if err := os.MkdirAll(s.jobsDir(), 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(s.jobsDir(), "."+id+".lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("%s: %w (remove %s if no process is running)", id, ErrLocked, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+	return func() { _ = os.Remove(path) }, nil
+}

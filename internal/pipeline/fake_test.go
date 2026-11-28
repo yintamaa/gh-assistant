@@ -178,7 +178,7 @@ func (w *world) handle(args []string) (string, int) {
 		var out []map[string]any
 		for _, p := range w.PRs {
 			if p.Head == head {
-				out = append(out, map[string]any{"number": p.Number, "url": w.url("pull", p.Number, 0), "state": p.State, "headRefName": p.Head, "headRefOid": p.HeadOid, "headRepositoryOwner": map[string]string{"login": p.HeadOwner}})
+				out = append(out, map[string]any{"number": p.Number, "url": w.url("pull", p.Number, 0), "state": p.State, "baseRefName": "main", "headRefName": p.Head, "headRefOid": p.HeadOid, "headRepositoryOwner": map[string]string{"login": p.HeadOwner}})
 			}
 		}
 		b, _ := json.Marshal(out)
@@ -318,6 +318,10 @@ func fakeAgent(provider string, args []string) int {
 			fmt.Println("Reviewed the change. No issues found.")
 			return 0
 		}
+		if n < 0 {
+			fmt.Println("I was unable to finish the review.")
+			return 0
+		}
 		for i := 0; i < n; i++ {
 			fmt.Printf("- [P1] Off-by-one in fix.txt:%d\n  The fix writes the wrong line.\n", i+1)
 		}
@@ -343,6 +347,18 @@ func fakeAgent(provider string, args []string) int {
 	case strings.Contains(p, "You are implementing"):
 		a.Roles = append(a.Roles, provider+":implement")
 		a.ImplementCalls++
+		if strings.Contains(p, "Resolve every conflict") {
+			data, _ := os.ReadFile(filepath.Join(dir, "fix.txt"))
+			var keep []string
+			for _, line := range strings.Split(string(data), "\n") {
+				if !strings.HasPrefix(line, "<<<<<<< ") && !strings.HasPrefix(line, ">>>>>>> ") && line != "=======" {
+					keep = append(keep, line)
+				}
+			}
+			_ = os.WriteFile(filepath.Join(dir, "fix.txt"), []byte(strings.Join(keep, "\n")), 0o644)
+			b, _ := json.Marshal(map[string]any{"summary": "resolved", "commitMessage": "", "prTitle": "", "failingTest": "", "testFailedBeforeFix": false, "notes": ""})
+			return writeAnswer(provider, args, b)
+		}
 		f, err := os.OpenFile(filepath.Join(dir, "fix.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
 			return 1
@@ -376,6 +392,10 @@ func fakeAgent(provider string, args []string) int {
 		return 1
 	}
 	b, _ := json.Marshal(answer)
+	return writeAnswer(provider, args, b)
+}
+
+func writeAnswer(provider string, args []string, b []byte) int {
 	if provider == "codex" {
 		if err := os.WriteFile(flagValue(args, "--output-last-message"), b, 0o600); err != nil {
 			return 1
