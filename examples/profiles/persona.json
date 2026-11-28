@@ -1,0 +1,24 @@
+{
+  "upstream": "nwverse/persona",
+  "defaultBranch": "main",
+  "claim": {
+    "mode": "comment",
+    "template": "Claim: {{.Summary}}\nPlan: {{.Plan}}\nETA: {{.ETA}}\nAgent: yes ({{.Machine}} / {{.Branch}})",
+    "renewHours": 20,
+    "staleTakeoverHours": 24
+  },
+  "update": "merge",
+  "forcePush": false,
+  "language": "en",
+  "commit": "conventional",
+  "prTemplate": ".github/pull_request_template.md",
+  "verify": [
+    "cd server && GOTOOLCHAIN=auto go build ./...",
+    "python3 scripts/privacy_check.py --range origin/main..HEAD"
+  ],
+  "scan": {
+    "paths": ["server/internal/"],
+    "keywords": ["node", "hub", "assistant", "launcher", "codex", "claude"]
+  },
+  "labels": { "needs": ["core-change"], "canAdd": false }
+}

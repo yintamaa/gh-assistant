@@ -1,0 +1,6 @@
+{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"CUR1"},"nodes":[
+{"number":12,"title":"hub reconnect drops node","url":"https://github.com/example/repo/issues/12","body":"see server/internal/hub","createdAt":"2026-11-27T10:00:00Z","updatedAt":"2026-11-27T11:00:00Z","authorAssociation":"MEMBER","author":{"login":"maint"},
+ "assignees":{"nodes":[]},"labels":{"nodes":[{"name":"bug"}]},
+ "comments":{"totalCount":1,"nodes":[{"author":{"login":"someone"},"authorAssociation":"NONE","body":"Claim: fixing\nPlan: x","createdAt":"2026-11-27T12:00:00Z"}]},
+ "timelineItems":{"nodes":[{"__typename":"CrossReferencedEvent","source":{"__typename":"Issue"}},{"__typename":"CrossReferencedEvent","source":{"__typename":"PullRequest","number":99,"state":"OPEN","url":"https://github.com/example/repo/pull/99","repository":{"nameWithOwner":"example/repo"}}},{"__typename":"ConnectedEvent","subject":{"__typename":"PullRequest","number":99,"state":"OPEN","url":"u","repository":{"nameWithOwner":"example/repo"}}}]}}
+]}}}}

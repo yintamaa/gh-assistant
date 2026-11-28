@@ -1,0 +1,5 @@
+/gh-assistant
+/dist/
+*.test
+*.out
+.DS_Store

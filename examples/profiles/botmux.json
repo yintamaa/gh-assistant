@@ -1,0 +1,17 @@
+{
+  "upstream": "deepcoldy/botmux",
+  "defaultBranch": "master",
+  "claim": {
+    "mode": "optional",
+    "template": "Claim: {{.Summary}}\nPlan: {{.Plan}}\nAgent: yes ({{.Machine}} / {{.Branch}})"
+  },
+  "update": "merge",
+  "forcePush": false,
+  "language": "zh",
+  "commit": "type(scope): description written in Chinese",
+  "verify": ["bun run build", "bun run test"],
+  "scan": {
+    "paths": ["src/worker.ts", "src/adapters/", "src/services/"],
+    "keywords": ["worker", "codex", "claude", "session"]
+  }
+}

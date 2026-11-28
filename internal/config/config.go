@@ -1,0 +1,275 @@
+// Package config loads and validates ~/.gh-assistant/config.json.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/state"
+)
+
+// Roles are the agent roles, in pipeline order.
+var Roles = []string{"triage", "implement", "review", "reply"}
+
+// DefaultWorkdir is where checkouts live: <workdir>/<owner>/<repo>.
+const DefaultWorkdir = "~/src"
+
+// Identity overrides who commits and comments are attributed to. Empty
+// fields are derived at runtime from `gh api user` and `git config`.
+type Identity struct {
+	Name   string `json:"name,omitempty"`
+	Email  string `json:"email,omitempty"`
+	GitHub string `json:"github,omitempty"`
+}
+
+// Limits bounds automation.
+type Limits struct {
+	ActiveClaimsPerRepo int `json:"activeClaimsPerRepo"`
+	ReviewRounds        int `json:"reviewRounds"`
+	// ScanIssues caps how many open issues one scan reads per repo.
+	ScanIssues int `json:"scanIssues,omitempty"`
+}
+
+// Config is the on-disk schema.
+type Config struct {
+	Agents map[string]string `json:"agents"`
+	// AllowSameReviewPool silences the warning when review and implement use
+	// the identical pool (each review still runs in its own session).
+	AllowSameReviewPool bool     `json:"allowSameReviewPool,omitempty"`
+	Identity            Identity `json:"identity"`
+	Workdir             string   `json:"workdir,omitempty"`
+	Limits              Limits   `json:"limits"`
+	// Repos lists bound profile IDs to work on; empty means all profiles.
+	Repos    []string                   `json:"repos"`
+	Profiles map[string]json.RawMessage `json:"profiles,omitempty"`
+}
+
+// Loaded is a validated config with parsed pools and profiles.
+type Loaded struct {
+	Path     string
+	Exists   bool
+	Config   Config
+	Pools    map[string][]agents.AgentRef
+	Profiles map[string]profiles.Profile
+	Warnings []string
+}
+
+// Workdir returns the configured workdir or the default.
+func (l *Loaded) Workdir() string {
+	if l.Config.Workdir != "" {
+		return l.Config.Workdir
+	}
+	return DefaultWorkdir
+}
+
+// Home returns the data directory: $GH_ASSISTANT_HOME or ~/.gh-assistant.
+func Home() string {
+	if h := os.Getenv("GH_ASSISTANT_HOME"); h != "" {
+		return profiles.ExpandHome(h)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".gh-assistant"
+	}
+	return filepath.Join(home, ".gh-assistant")
+}
+
+// DefaultPath is <home>/config.json.
+func DefaultPath() string { return filepath.Join(Home(), "config.json") }
+
+func defaults() Config {
+	return Config{
+		Agents: map[string]string{},
+		Limits: Limits{ActiveClaimsPerRepo: 2, ReviewRounds: 6, ScanIssues: 100},
+	}
+}
+
+// Load reads path (missing file means defaults) and validates it.
+func Load(path string) (*Loaded, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		l, verr := Parse(nil)
+		if l != nil {
+			l.Path = path
+			l.Warnings = append([]string{fmt.Sprintf("no config at %s; using defaults (no agent pools, no bound repos)", path)}, l.Warnings...)
+		}
+		return l, verr
+	}
+	if err != nil {
+		return nil, err
+	}
+	l, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	l.Path, l.Exists = path, true
+	return l, nil
+}
+
+func decode(data []byte) (Config, error) {
+	cfg := defaults()
+	if len(bytes.TrimSpace(data)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
+			return cfg, fmt.Errorf("decode config: %w", err)
+		}
+		if dec.Decode(new(json.RawMessage)) != io.EOF {
+			return cfg, fmt.Errorf("decode config: trailing data")
+		}
+	}
+	if cfg.Agents == nil {
+		cfg.Agents = map[string]string{}
+	}
+	return cfg, nil
+}
+
+// Parse decodes and validates config JSON; nil data means defaults.
+func Parse(data []byte) (*Loaded, error) {
+	cfg, err := decode(data)
+	if err != nil {
+		return nil, err
+	}
+	l := &Loaded{Config: cfg, Pools: map[string][]agents.AgentRef{}}
+	var errs []string
+
+	known := map[string]bool{}
+	for _, r := range Roles {
+		known[r] = true
+	}
+	for role, value := range cfg.Agents {
+		if !known[role] {
+			errs = append(errs, fmt.Sprintf("agents.%s: unknown role (want %s)", role, strings.Join(Roles, "/")))
+			continue
+		}
+		refs, err := agents.ParsePool(value)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("agents.%s: %v", role, err))
+			continue
+		}
+		l.Pools[role] = refs
+	}
+	for _, role := range Roles {
+		if len(l.Pools[role]) == 0 && !hasErrFor(errs, role) {
+			l.Warnings = append(l.Warnings, fmt.Sprintf("agents.%s is empty; jobs cannot run that stage", role))
+		}
+	}
+	l.Warnings = append(l.Warnings, reviewWarnings(l.Pools["implement"], l.Pools["review"], cfg.AllowSameReviewPool)...)
+
+	profs, err := profiles.FromConfig(cfg.Profiles)
+	if err != nil {
+		errs = append(errs, err.Error())
+	} else {
+		l.Profiles = profs
+		ids := make([]string, 0, len(profs))
+		for id := range profs {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			if err := profs[id].Validate(); err != nil {
+				errs = append(errs, err.Error())
+			}
+		}
+		if len(cfg.Repos) == 0 {
+			l.Config.Repos = ids
+		}
+		seen := map[string]bool{}
+		for _, r := range l.Config.Repos {
+			if _, ok := profs[r]; !ok {
+				errs = append(errs, fmt.Sprintf("repos: %q has no profile (bind it with `gh assistant bind <owner/repo> --write`)", r))
+			}
+			if seen[r] {
+				errs = append(errs, fmt.Sprintf("repos: %q listed twice", r))
+			}
+			seen[r] = true
+		}
+	}
+
+	if cfg.Limits.ActiveClaimsPerRepo < 0 || cfg.Limits.ReviewRounds < 0 || cfg.Limits.ScanIssues < 0 {
+		errs = append(errs, "limits must not be negative")
+	}
+	if cfg.Limits.ScanIssues > 1000 {
+		errs = append(errs, "limits.scanIssues must be at most 1000")
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("invalid config:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return l, nil
+}
+
+// AddProfile stores a profile in the config file at path (creating it if
+// missing), adds its ID to repos, validates the result and writes it
+// atomically. Other settings are preserved.
+func AddProfile(path string, p profiles.Profile) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cfg, err := decode(data)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = map[string]json.RawMessage{}
+	}
+	cfg.Profiles[p.ID] = raw
+	if cfg.Repos == nil {
+		cfg.Repos = []string{}
+	}
+	// An empty repos list already means "every profile".
+	listed := len(cfg.Repos) == 0
+	for _, r := range cfg.Repos {
+		listed = listed || r == p.ID
+	}
+	if !listed {
+		cfg.Repos = append(cfg.Repos, p.ID)
+	}
+	out, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if _, err := Parse(out); err != nil {
+		return err
+	}
+	return state.AtomicWrite(path, append(out, '\n'), 0o600)
+}
+
+func hasErrFor(errs []string, role string) bool {
+	for _, e := range errs {
+		if strings.HasPrefix(e, "agents."+role+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// reviewWarnings flags pools that would let an agent review its own work.
+func reviewWarnings(implement, review []agents.AgentRef, allowSame bool) []string {
+	if len(implement) == 0 || len(review) == 0 {
+		return nil
+	}
+	if agents.FormatPool(implement) == agents.FormatPool(review) {
+		if allowSame {
+			return nil
+		}
+		return []string{"agents.review is identical to agents.implement; reviews would come from the same agents that wrote the code (set allowSameReviewPool to accept this)"}
+	}
+	if implement[0].Provider == review[0].Provider && implement[0].Model == review[0].Model && !allowSame {
+		return []string{fmt.Sprintf("agents.review and agents.implement both start with %s:%s; review will need a separate session", review[0].Provider, review[0].Model)}
+	}
+	return nil
+}
