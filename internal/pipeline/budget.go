@@ -37,12 +37,15 @@ func (e *Engine) checkBudget(job *state.Job, extra agents.Usage) error {
 		return block("%s check failed: %d job files could not be read, so today's usage is unknown; fix or remove them, then resume",
 			budgetPrefix, unreadable)
 	}
+	// A spent day budget pauses the job (waiting) rather than stopping it
+	// for a person: watch resumes it once the budget resets at local
+	// midnight, like any other waiting job.
 	if b.PerDayTokens > 0 && day.Total >= b.PerDayTokens {
-		return block("%s (gh-assistant used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perDayTokens and resume)",
+		return wait("%s (gh-assistant used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perDayTokens and resume)",
 			budgetPrefix, usage.Short(day.Total), usage.Short(b.PerDayTokens))
 	}
 	if r := day.Repos[job.Repo]; b.PerRepoDayTokens > 0 && r >= b.PerRepoDayTokens {
-		return block("%s (%s used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perRepoDayTokens and resume)",
+		return wait("%s (%s used %s of %s tokens today; agent work resumes after local midnight, or raise budget.perRepoDayTokens and resume)",
 			budgetPrefix, job.Repo, usage.Short(r), usage.Short(b.PerRepoDayTokens))
 	}
 	return nil
@@ -67,10 +70,11 @@ func (e *Engine) ownDay(job *state.Job, extra agents.Usage) (usage.Day, int) {
 	return usage.OwnDay(list, now), len(errs)
 }
 
-// isBudget reports whether err stops a job for a spent token budget.
+// isBudget reports whether err stops or pauses a job for a token budget.
 func isBudget(err error) bool {
 	var b blockError
-	return errors.As(err, &b) && strings.HasPrefix(b.reason, budgetPrefix)
+	var w waitError
+	return (errors.As(err, &b) && strings.HasPrefix(b.reason, budgetPrefix)) || (errors.As(err, &w) && strings.HasPrefix(w.reason, budgetPrefix))
 }
 
 func (e *Engine) localNow() time.Time {

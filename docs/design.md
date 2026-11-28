@@ -176,9 +176,10 @@ data always goes to a human.
   session log, whose hash is recorded so the index does not count it twice). gh-assistant's own exec and `claude -p`
   calls leave no session log (`--ephemeral`, `--no-session-persistence`), so machine-wide totals are the index plus
   those calls. `budget.perJobTokens`, `perDayTokens` and `perRepoDayTokens` count only the job files' attempts: the
-  engine checks them before every pool entry and on every result, and a spent budget is a block, never a fallback.
-  `watch` checks the day budgets before starting a job or running an existing one and only renews claims until local
-  midnight.
+  engine checks them before every pool entry and on every result, and a spent budget never falls back to the next
+  entry: the per-job budget blocks the job for a person, a day budget makes it wait. `watch` checks the day budgets
+  (cached per pass) before starting or running a job and only renews claims until local midnight, then resumes
+  waiting jobs as usual. Unreadable job files make today's usage unknown, which pauses day-budgeted work.
 
 ## 8. Write guard
 

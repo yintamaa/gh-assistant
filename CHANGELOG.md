@@ -16,9 +16,9 @@ All notable changes to this project are documented here. The format follows
 - Each agent call in a job file records the tokens its CLI reported (`codex exec --json`, `claude -p` usage, a
   `codex review`'s session log); job detail shows them by role, and the Board header shows today's own usage.
 - Budgets: `budget.perJobTokens` (default 2M), `perDayTokens` (10M) and `perRepoDayTokens` (5M), counting only
-  gh-assistant's own calls, checked before each agent call and on each result. A spent budget stops the job with
-  `token budget exceeded (…)` and never falls back to another pool entry; `watch` starts no agent work until local
-  midnight. `budget.claudeMaxTurns` (default 60) is passed to `claude -p --max-turns`.
+  gh-assistant's own calls, checked before each agent call and on each result, never falling back to another pool
+  entry. The per-job budget stops the job with `token budget exceeded (…)`; a day budget makes it wait, and `watch`
+  starts no agent work until local midnight. `budget.claudeMaxTurns` (default 60) is passed to `claude -p --max-turns`.
 - `gh assistant serve [--addr 127.0.0.1:7777] [--open]`: a local web console over the same job files and config.
   Board (one row per job, grouped into needs you, in progress, waiting on maintainers and done, with the state, PR,
   checks and latest event; filters by state, repository and words), Needs you (pending gates

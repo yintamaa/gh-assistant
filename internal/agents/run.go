@@ -46,6 +46,9 @@ type Attempt struct {
 	// Usage is what the CLI reported for this call, nil when it reported
 	// nothing (a crash before the first turn, an older CLI).
 	Usage *Usage
+	// ByModel splits Usage by model when the CLI reports more than one
+	// (Claude Code's helper models).
+	ByModel map[string]Usage
 	// Session is a hash of the CLI's session ID when the call left a
 	// session log behind (codex review), so the log index does not count
 	// the same tokens twice.
@@ -107,13 +110,13 @@ func (r *Runner) Run(ctx context.Context, execs []Execution, t Task) (json.RawMe
 				return nil, Execution{}, attempts, berr
 			}
 		}
-		out, log, used, err := r.runOne(ctx, e, t)
+		out, log, used, byModel, err := r.runOne(ctx, e, t)
 		if err == nil && len(t.Schema) > 0 {
 			if verr := ValidateAnswer(t.Schema, out); verr != nil {
 				err = fmt.Errorf("answer does not match the schema: %w", verr)
 			}
 		}
-		a := Attempt{Agent: e.String(), OK: err == nil, Log: log, Usage: used, At: time.Now()}
+		a := Attempt{Agent: e.String(), OK: err == nil, Log: log, Usage: used, ByModel: byModel, At: time.Now()}
 		if used != nil {
 			spent.Add(*used)
 		}
@@ -140,9 +143,9 @@ func (r *Runner) logPath(role string) string {
 	return filepath.Join(r.LogDir, fmt.Sprintf("%s-%s-%d.log", time.Now().UTC().Format("20060102T150405"), role, r.seq))
 }
 
-func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, error) {
+func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, map[string]Usage, error) {
 	if e.Command == "" || !ValidModelID(e.Model) {
-		return nil, "", nil, fmt.Errorf("execution %s is not pinned to a program and model", e)
+		return nil, "", nil, nil, fmt.Errorf("execution %s is not pinned to a program and model", e)
 	}
 	timeout := t.Timeout
 	if timeout <= 0 {
@@ -152,11 +155,12 @@ func (r *Runner) runOne(ctx context.Context, e Execution, t Task) (json.RawMessa
 	defer cancel()
 	switch e.Provider {
 	case "codex":
-		return r.codex(ctx, e, t)
+		out, log, used, err := r.codex(ctx, e, t)
+		return out, log, used, nil, err
 	case "claude":
 		return r.claude(ctx, e, t)
 	}
-	return nil, "", nil, fmt.Errorf("unsupported provider %q", e.Provider)
+	return nil, "", nil, nil, fmt.Errorf("unsupported provider %q", e.Provider)
 }
 
 // run executes command with the prompt on stdin, writing combined output to
@@ -273,7 +277,7 @@ func claudeRunArgs(e Execution, t Task) []string {
 	return args
 }
 
-func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, error) {
+func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessage, string, *Usage, map[string]Usage, error) {
 	out, log, runErr := r.run(ctx, t.Role, t.Dir, e.Command, claudeRunArgs(e, t), t.Prompt)
 	var res struct {
 		Type       string                      `json:"type"`
@@ -288,26 +292,28 @@ func (r *Runner) claude(ctx context.Context, e Execution, t Task) (json.RawMessa
 	// spent.
 	decodeErr := json.Unmarshal(bytes.TrimSpace(out), &res)
 	var used *Usage
+	var byModel map[string]Usage
 	if decodeErr == nil {
 		if u, ok := claudeResultUsage(res.Usage, res.ModelUsage); ok {
 			used = &u
 		}
+		byModel = claudeModels(res.ModelUsage)
 	}
 	if runErr != nil {
-		return nil, log, used, runErr
+		return nil, log, used, byModel, runErr
 	}
 	if decodeErr != nil {
-		return nil, log, used, fmt.Errorf("decode claude result: %w", decodeErr)
+		return nil, log, used, byModel, fmt.Errorf("decode claude result: %w", decodeErr)
 	}
 	if res.Type != "result" || res.Subtype != "success" || res.IsError {
-		return nil, log, used, fmt.Errorf("claude did not succeed: %s %s", res.Subtype, truncate(res.Result, 500))
+		return nil, log, used, byModel, fmt.Errorf("claude did not succeed: %s %s", res.Subtype, truncate(res.Result, 500))
 	}
 	answer := res.Structured
 	if len(answer) == 0 || string(answer) == "null" {
 		answer = json.RawMessage(res.Result)
 	}
 	ans, log, err := validJSON(answer, log)
-	return ans, log, used, err
+	return ans, log, used, byModel, err
 }
 
 func validJSON(b []byte, log string) (json.RawMessage, string, error) {

@@ -303,6 +303,11 @@ func (sc *scanner) walk(provider, root string) {
 	if _, err := os.Stat(root); err != nil {
 		return
 	}
+	// WalkDir does not follow a symbolic link at the root (a log directory
+	// moved to another disk and linked back).
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p != root {

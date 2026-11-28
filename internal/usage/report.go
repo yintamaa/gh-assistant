@@ -111,7 +111,7 @@ type BudgetView struct {
 	PerRepoDay int64        `json:"perRepoDayTokens"`
 	MaxTurns   int          `json:"claudeMaxTurns"`
 	Today      int64        `json:"today"`
-	State      string       `json:"state"` // ok, near (80% or more), over
+	State      string       `json:"state"` // ok, near (80% or more), over, unknown (job files unreadable)
 	Repos      []RepoBudget `json:"repos"`
 }
 
@@ -193,6 +193,8 @@ type BuildInput struct {
 	Loc    *time.Location
 	// Sources are the log directories, for display.
 	Sources []Source
+	// Unreadable counts job files that could not be read.
+	Unreadable int
 }
 
 func status(used, limit int64) string {
@@ -250,6 +252,15 @@ func Build(in BuildInput) Report {
 				for _, s := range r.sessions {
 					ownSessions[s] = true
 				}
+			}
+			if len(a.ByModel) > 0 && len(r.sessions) == 0 {
+				// One row per model the call used, so By model is right.
+				for m, u := range a.ByModel {
+					mr := r
+					mr.Model, mr.Usage = m, u
+					own = append(own, mr)
+				}
+				continue
 			}
 			own = append(own, r)
 		}
@@ -317,25 +328,31 @@ func Build(in BuildInput) Report {
 			}
 		}
 	}
-	// Sessions the index has counted.
-	indexed := map[string]bool{}
+	// What the index has counted per session.
+	indexed := map[string]agents.Usage{}
 	if in.Index != nil {
 		for _, r := range in.Index.Rows {
 			if r.Session != "" {
-				indexed[r.Session] = true
+				u := indexed[r.Session]
+				u.Add(r.Usage)
+				indexed[r.Session] = u
 			}
 		}
 	}
 	for _, r := range own {
-		// A call whose session logs are all in the index is counted there;
-		// one the index has not seen yet (or whose log is gone) counts from
-		// the job file.
-		covered := len(r.sessions) > 0
-		for _, s := range r.sessions {
-			covered = covered && indexed[s]
+		// A call that left session logs is counted by the index as far as
+		// the index has read them; the job file adds only what the index
+		// has not seen yet (a refresh during the review, a deleted log).
+		mr := r.Row
+		if len(r.sessions) > 0 {
+			var seen agents.Usage
+			for _, s := range r.sessions {
+				seen.Add(indexed[s])
+			}
+			mr.Usage = minus(r.Usage, seen)
 		}
-		if !covered {
-			machine(r.Row)
+		if !mr.Usage.IsZero() {
+			machine(mr)
 		}
 		if r.Day >= calFrom && r.Day <= today {
 			d := cal[r.Day]
@@ -393,6 +410,9 @@ func Build(in BuildInput) Report {
 
 	b := in.Budget
 	day := OwnDay(in.Jobs, now)
+	if in.Unreadable > 0 {
+		rep.Stats.Errors = append(rep.Stats.Errors, fmt.Sprintf("%d job files could not be read; gh-assistant's usage today is unknown and day budgets pause agent work", in.Unreadable))
+	}
 	rep.Budget = BudgetView{PerJob: b.PerJobTokens, PerDay: b.PerDayTokens, PerRepoDay: b.PerRepoDayTokens, MaxTurns: b.ClaudeMaxTurns,
 		Today: day.Total, State: status(day.Total, b.PerDayTokens), Repos: []RepoBudget{}}
 	for repo, used := range day.Repos {
@@ -403,7 +423,22 @@ func Build(in BuildInput) Report {
 		}
 	}
 	sort.Slice(rep.Budget.Repos, func(a, b int) bool { return rep.Budget.Repos[a].Used > rep.Budget.Repos[b].Used })
+	if in.Unreadable > 0 && (b.PerDayTokens > 0 || b.PerRepoDayTokens > 0) {
+		rep.Budget.State = "unknown"
+	}
 	return rep
+}
+
+// minus is a - b per kind, never below zero.
+func minus(a, b agents.Usage) agents.Usage {
+	d := func(x, y int64) int64 {
+		if x > y {
+			return x - y
+		}
+		return 0
+	}
+	return agents.Usage{Input: d(a.Input, b.Input), CacheWrite: d(a.CacheWrite, b.CacheWrite), CacheRead: d(a.CacheRead, b.CacheRead),
+		Output: d(a.Output, b.Output), Reasoning: d(a.Reasoning, b.Reasoning)}
 }
 
 func rank(s string) int {
@@ -436,7 +471,7 @@ func sorted(m map[string]*Group) []Group {
 // Collect refreshes the index (at most every minAge) and builds a report
 // for the last days days.
 func Collect(home string, cfg *config.Loaded, days int, minAge time.Duration, now time.Time) (Report, error) {
-	jobs, _ := state.Store{Dir: home}.List()
+	jobs, jobErrs := state.Store{Dir: home}.List()
 	opt := Options{Home: home, Jobs: jobs, MinAge: minAge, Now: func() time.Time { return now }}
 	opt.fill()
 	ix, stats, err := Refresh(opt)
@@ -448,7 +483,7 @@ func Collect(home string, cfg *config.Loaded, days int, minAge time.Duration, no
 		{Provider: Claude, Dir: filepath.Join(opt.ClaudeDir, "projects"), Found: exists(filepath.Join(opt.ClaudeDir, "projects"))},
 		{Provider: Codex, Dir: filepath.Join(opt.CodexDir, "sessions"), Found: exists(filepath.Join(opt.CodexDir, "sessions"))},
 	}
-	rep := Build(BuildInput{Index: ix, Stats: stats, Jobs: jobs, Budget: budget, Days: days, Now: now, Sources: sources})
+	rep := Build(BuildInput{Index: ix, Stats: stats, Jobs: jobs, Budget: budget, Days: days, Now: now, Sources: sources, Unreadable: len(jobErrs)})
 	return rep, err
 }
 

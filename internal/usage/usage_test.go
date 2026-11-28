@@ -307,6 +307,26 @@ func TestBuildCombinesLogsAndOwnCalls(t *testing.T) {
 	if got := rep.Totals.Today.Total(); got != 1560 {
 		t.Fatalf("today with an unindexed review %d", got)
 	}
+	// The index read part of a review (a refresh while it ran): only the
+	// rest counts from the job file.
+	ix.add(Row{Day: "2026-03-10", Provider: Codex, Model: "gpt-x", Project: "acme/beta", Job: "beta-1", Session: "rev2", Usage: agents.Usage{Input: 400}})
+	rep = Build(BuildInput{Index: ix, Jobs: jobs, Days: 7, Now: now, Loc: time.UTC})
+	if got := rep.Totals.Today.Total(); got != 1560 {
+		t.Fatalf("today with a partly indexed review %d", got)
+	}
+	// A claude call with a helper model is split by model.
+	jobs[0].Attempts = append(jobs[0].Attempts, state.Attempt{Role: "triage", Agent: "claude:claude-a", At: now, Usage: &agents.Usage{Output: 30},
+		ByModel: map[string]agents.Usage{"claude-a": {Output: 20}, "claude-helper": {Output: 10}}})
+	rep = Build(BuildInput{Index: ix, Jobs: jobs, Days: 7, Now: now, Loc: time.UTC, Unreadable: 1, Budget: config.Budget{PerDayTokens: 1}})
+	var helper int64
+	for _, m := range rep.Models {
+		if m.Name == "claude-helper" {
+			helper = m.Total
+		}
+	}
+	if helper != 10 || rep.Budget.State != "unknown" || len(rep.Stats.Errors) != 1 {
+		t.Fatalf("helper %d state %s errors %v", helper, rep.Budget.State, rep.Stats.Errors)
+	}
 }
 
 func TestOwnDayAndShort(t *testing.T) {

@@ -132,7 +132,7 @@ gh assistant serve --open
 "budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60 }
 ```
 
-以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算。Job 超出预算时停下等人处理，原因为 `token budget exceeded (…)`，不会换池里的下一个 agent 再试。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：任一项用尽后，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作（新候选不标记为已见，之后再启动）。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
+以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算；预算用尽时不会换池里的下一个 agent 再试。超出 `perJobTokens` 的 Job 停下等人处理，原因为 `token budget exceeded (…)`。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：Job 触及其中任一项时以同样的原因进入等待，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作；之后它像对待其他等待中的 Job 一样恢复它们（开启 `watch.autoRun` 时，或 Job 处于 babysit 阶段时），期间未标记为已见的新候选也会被启动。调高限额后，可以在控制台点 Resume 或用 `run` 提前继续。Job 文件无法读取时，当天用量视为未知，日预算会暂停 agent 工作，直到文件修复。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
 
 ![用量：本机所有 agent、按日网格和 gh-assistant 预算](docs/images/console-usage.png)
 

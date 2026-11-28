@@ -42,15 +42,25 @@ type WatchOptions struct {
 	// budgetNoted holds the spent-budget notices already logged, so each
 	// is logged once a day.
 	budgetNoted map[string]bool
+	// budgetSpent caches, within one pass, the repositories whose day
+	// budget is spent; it is cleared at every pass and after every run.
+	budgetSpent map[string]bool
 }
 
 // budgetLeft reports whether agent work may start for repo, logging a
 // spent day budget once per day and reason.
 func (o *WatchOptions) budgetLeft(e *Engine, repo string) bool {
+	if o.budgetSpent[repo] {
+		return false
+	}
 	ok, reason := e.DayBudgetLeft(repo)
 	if ok {
 		return true
 	}
+	if o.budgetSpent == nil {
+		o.budgetSpent = map[string]bool{}
+	}
+	o.budgetSpent[repo] = true
 	key := e.localNow().Format("2006-01-02") + " " + reason
 	if o.budgetNoted == nil {
 		o.budgetNoted = map[string]bool{}
@@ -258,6 +268,7 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 }
 
 func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
+	opt.budgetSpent = nil
 	// The listing uses the config of this pass throughout; a babysit pass
 	// between autoRun jobs may reload e.Cfg, and jobs run with the new one.
 	cfg := e.Cfg
@@ -336,7 +347,9 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				}
 				setAction(c.Number, "started", job.ID)
 				reported = append(reported, c)
-				if err := e.Run(ctx, job); err != nil {
+				err = e.Run(ctx, job)
+				opt.budgetSpent = nil // the run may have used tokens
+				if err != nil {
 					opt.fail(e, "watch: %s: %v", job.ID, err)
 				}
 				if opt.afterJob != nil {
@@ -372,6 +385,7 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 
 // babysitOnce runs a babysit pass on open PRs and renews live claims.
 func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
+	opt.budgetSpent = nil
 	jobs, errs := e.Store.List()
 	for _, err := range errs {
 		opt.fail(e, "watch: %v", err)
@@ -420,6 +434,7 @@ func (e *Engine) babysitOnce(ctx context.Context, opt *WatchOptions) {
 		case job.HoldsClaim():
 			err = e.Maintain(ctx, job)
 		}
+		opt.budgetSpent = nil // the run may have used tokens
 		if err != nil {
 			opt.fail(e, "watch: %s: %v", job.ID, err)
 		}

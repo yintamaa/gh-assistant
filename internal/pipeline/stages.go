@@ -94,10 +94,9 @@ func (e *Engine) agent(ctx context.Context, jc *jobCtx, role string, task agents
 		if !a.At.IsZero() && e.Now == nil {
 			at = a.At.UTC()
 		}
-		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: at, OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, Session: a.Session})
+		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: at, OK: a.OK, Error: a.Error, LogRef: a.Log, Usage: a.Usage, ByModel: a.ByModel, Session: a.Session})
 	}
-	var b blockError
-	if errors.As(err, &b) {
+	if isBudget(err) {
 		return agents.Execution{}, err
 	}
 	if berr := e.checkBudget(jc.job, agents.Usage{}); berr != nil {
@@ -777,7 +776,7 @@ func (e *Engine) reviewOnce(ctx context.Context, jc *jobCtx, base string) ([]sta
 		return nil, block("no available agent for role review")
 	}
 	var b blockError
-	if errors.As(lastErr, &b) {
+	if errors.As(lastErr, &b) || isBudget(lastErr) {
 		return nil, lastErr
 	}
 	return nil, block("review: every agent failed (last: %v)", lastErr)

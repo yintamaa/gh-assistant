@@ -190,11 +190,14 @@ Budgets bound gh-assistant's own calls only, in total tokens of all four kinds; 
 "budget": { "perJobTokens": 2000000, "perDayTokens": 10000000, "perRepoDayTokens": 5000000, "claudeMaxTurns": 60 }
 ```
 
-The values above are the defaults. Budgets are checked before every agent call and again on its result. A job over
-its budget stops for you with the reason `token budget exceeded (…)`; the next agent in the pool is not tried.
-`perDayTokens` and `perRepoDayTokens` count the local day: once either is spent, `watch` keeps scanning and renewing
-claims but starts or continues no agent work until local midnight (new candidates are left unseen and started
-afterwards). Your own Claude Code and Codex sessions are shown next to them but never count against them.
+The values above are the defaults. Budgets are checked before every agent call and again on its result, and a spent
+budget never falls back to the next agent in the pool. A job over `perJobTokens` stops for you with the reason
+`token budget exceeded (…)`. `perDayTokens` and `perRepoDayTokens` count the local day: a job that reaches either
+waits with the same reason, and `watch` keeps scanning and renewing claims but starts or continues no agent work
+until local midnight; then it resumes waiting jobs as it does any other (with `watch.autoRun`, or for a job at the
+babysit stage), and new candidates, left unseen meanwhile, are started. Resume in the console or `run` continues a
+job sooner once you raise a limit. If a job file cannot be read, today's usage is unknown and day budgets pause agent
+work until it is fixed. Your own Claude Code and Codex sessions are shown next to them but never count against them.
 `claudeMaxTurns` is passed to `claude -p --max-turns`; agent timeouts are unchanged.
 
 ![Usage: all agents on this machine, the daily grid and gh-assistant's budget](docs/images/console-usage.png)

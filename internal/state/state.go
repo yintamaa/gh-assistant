@@ -92,6 +92,8 @@ type Attempt struct {
 	LogRef string    `json:"log,omitempty"`
 	// Usage is the tokens the call reported; nil when it reported none.
 	Usage *agents.Usage `json:"usage,omitempty"`
+	// ByModel splits Usage by model when the call used more than one.
+	ByModel map[string]agents.Usage `json:"byModel,omitempty"`
 	// Session lists hashes of session logs the call left (codex review),
 	// so the usage index does not count them a second time.
 	Session string `json:"session,omitempty"`

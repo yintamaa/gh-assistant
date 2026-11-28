@@ -170,6 +170,19 @@ func claudeResultUsage(usage *ClaudeCounts, models map[string]claudeModelUsage) 
 	return Usage{}, false
 }
 
+// claudeModels is the per-model split of a result, only when it names more
+// than one model.
+func claudeModels(models map[string]claudeModelUsage) map[string]Usage {
+	if len(models) < 2 {
+		return nil
+	}
+	out := make(map[string]Usage, len(models))
+	for name, m := range models {
+		out[name] = Usage{Input: m.Input, CacheWrite: m.CacheWrite, CacheRead: m.CacheRead, Output: m.Output}
+	}
+	return out
+}
+
 type claudeModelUsage struct {
 	Input      int64 `json:"inputTokens"`
 	Output     int64 `json:"outputTokens"`

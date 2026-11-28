@@ -119,18 +119,15 @@ func TestDayBudgetCountsOwnCallsAndPausesWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	job = e.reload(job)
-	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "gh-assistant used 4.1K of 3K tokens today") {
+	// A spent day budget pauses the job; it is not stopped for a person.
+	if job.Status != state.StatusWaiting || !strings.Contains(job.Reason, "gh-assistant used 4.1K of 3K tokens today") {
 		t.Fatalf("status=%s reason=%q", job.Status, job.Reason)
 	}
 	ok, reason := e.eng.DayBudgetLeft("demo")
 	if ok || !strings.HasPrefix(reason, budgetPrefix) {
 		t.Fatalf("budget left %v %q", ok, reason)
 	}
-	// watch does not resume an active job while the day budget is spent.
-	job.Status, job.Reason = state.StatusActive, ""
-	if err := e.eng.Store.Save(job, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	// watch does not resume the job while the day budget is spent.
 	before := e.readAgents().Calls
 	var opt WatchOptions
 	e.eng.babysitOnce(context.Background(), &opt)

@@ -94,7 +94,7 @@ function meter(used, limit, state) {
     h('span', { style: { width: `${pct}%` } }));
 }
 
-const STATE_WORDS = { ok: 'within budget', near: 'near the limit', over: 'limit reached' };
+const STATE_WORDS = { ok: 'within budget', near: 'near the limit', over: 'limit reached', unknown: 'usage unknown' };
 
 function budget(rep) {
   const b = rep.budget;
@@ -111,6 +111,7 @@ function budget(rep) {
   if (!b.repos.length) rows.push(h('div', { class: 'hint' }, 'No gh-assistant agent calls today.'));
   let note = null;
   if (b.state === 'near') note = h('div', { class: 'notice warn' }, 'Close to a daily limit. When it is reached, jobs stop before their next agent call and watch starts no agent work until local midnight.');
+  if (b.state === 'unknown') note = h('div', { class: 'notice warn' }, 'Some job files could not be read, so today\'s usage is unknown. Day budgets pause agent work until they are fixed or removed.');
   if (b.state === 'over') note = h('div', { class: 'notice warn' }, 'A daily limit is reached. Watch starts no agent work until local midnight; scans and claim renewals go on. Raise the limit in budget to continue today.');
   return h('section', { class: `panel u-budget ${b.state}` },
     h('header', null, h('h2', null, 'gh-assistant budget'), h('span', { class: `meta u-bstate ${b.state}` }, STATE_WORDS[b.state] || '')),
@@ -238,7 +239,7 @@ function sources(rep) {
 
 function draw(root, ctx, rep, redraw) {
   ctx.setContext('Usage', `${short(total(rep.totals.today))} tokens today`);
-  const empty = !rep.calendar.some((d) => d.total > 0) && !rep.jobs.length;
+  const empty = !rep.calendar.some((d) => d.total > 0) && !rep.providers.length && !rep.jobs.length;
   const parts = [h('div', { class: 'u-top' }, summary(rep, redraw), budget(rep))];
   if ((rep.stats.errors || []).length) parts.push(h('div', { class: 'notice warn' }, 'Some logs could not be read:', h('ul', null, rep.stats.errors.map((e) => h('li', null, e)))));
   if (empty) {
