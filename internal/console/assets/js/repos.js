@@ -22,7 +22,7 @@ async function save(where, fn, reload) {
   ui.busy = true;
   try {
     await fn();
-    ui.flash = { where, text: where === 'settings' ? 'Saved to the config file. A watch that is already running keeps the settings it started with; restart it to apply them.' : 'Saved to the config file.' };
+    ui.flash = { where, text: 'Saved to the config file. A running watch applies it from its next pass.' };
   } catch (err) {
     ui.flash = { where, kind: 'error', text: err.status === 409 ? `${err.message}. Reload to see the current values.` : err.message };
   } finally {

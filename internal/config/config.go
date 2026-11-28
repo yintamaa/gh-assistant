@@ -188,7 +188,10 @@ func Parse(data []byte) (*Loaded, error) {
 	for _, r := range Roles {
 		known[r] = true
 	}
-	for role, value := range cfg.Agents {
+	// Map keys are visited in sorted order so the same file always yields
+	// the same error text (watch logs each distinct error once).
+	for _, role := range sortedKeys(cfg.Agents) {
+		value := cfg.Agents[role]
 		if !known[role] {
 			errs = append(errs, fmt.Sprintf("agents.%s: unknown role (want %s)", role, strings.Join(Roles, "/")))
 			continue
@@ -240,7 +243,8 @@ func Parse(data []byte) (*Loaded, error) {
 	if cfg.Limits.ActiveClaimsPerRepo < 0 || cfg.Limits.ReviewRounds < 0 || cfg.Limits.ScanIssues < 0 {
 		errs = append(errs, "limits must not be negative")
 	}
-	for stage, g := range cfg.Gates {
+	for _, stage := range sortedKeys(cfg.Gates) {
+		g := cfg.Gates[stage]
 		if _, ok := DefaultGates[stage]; !ok {
 			errs = append(errs, fmt.Sprintf("gates.%s: unknown stage", stage))
 		} else if g != GateAuto && g != GateConfirm && g != GateOff {
@@ -294,6 +298,15 @@ func AddProfileTo(cfg *Config, p profiles.Profile) error {
 		cfg.Repos = append(cfg.Repos, p.ID)
 	}
 	return nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func hasErrFor(errs []string, role string) bool {

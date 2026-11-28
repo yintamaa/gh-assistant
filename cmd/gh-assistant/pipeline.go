@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -307,7 +308,38 @@ func (a *app) watch(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.stdout, "watching %s (scan every %ds, babysit every %ds; Ctrl-C to stop)\n",
 		strings.Join(cfg.Config.Repos, ", "), cfg.Config.Watch.ScanSeconds, cfg.Config.Watch.BabysitSeconds)
-	return eng.Watch(ctx, pipeline.WatchOptions{Once: *once, NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {
-		return a.newJob(ctx, cfg, plan.Target{Repo: repo, Issue: issue})
-	}})
+	path := a.configFile()
+	return eng.Watch(ctx, pipeline.WatchOptions{
+		Once: *once,
+		// eng.Cfg is the config of the current pass (watch reloads it).
+		NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {
+			return a.newJob(ctx, eng.Cfg, plan.Target{Repo: repo, Issue: issue})
+		},
+		Reload: func() (*config.Loaded, error) { return reloadConfig(path, eng.Cfg.Exists) },
+	})
+}
+
+// reloadConfig re-reads the config for a running watch. existed tells
+// whether the config in use was read from a file. A file that is gone, or
+// that is empty (an editor may be halfway through saving it), is an error
+// rather than a silent switch to the defaults, which bind no repositories.
+// The file is read once, so it cannot change between the checks and parsing.
+func reloadConfig(path string, existed bool) (*config.Loaded, error) {
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && existed:
+		return nil, fmt.Errorf("%s no longer exists", path)
+	case errors.Is(err, fs.ErrNotExist):
+		return config.Load(path)
+	case err != nil:
+		return nil, err
+	case len(bytes.TrimSpace(data)) == 0:
+		return nil, fmt.Errorf("%s is empty", path)
+	}
+	l, err := config.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	l.Path, l.Exists = path, true
+	return l, nil
 }

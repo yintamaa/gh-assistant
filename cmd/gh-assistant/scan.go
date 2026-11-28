@@ -105,9 +105,12 @@ func (a *app) printScan(results []repoScan, marked bool) {
 		if len(eligible) > 0 {
 			fmt.Fprintln(w, "\n  Candidates:")
 			for _, c := range eligible {
-				mark := " "
+				mark := []byte("  ")
 				if !c.Seen {
-					mark = "*"
+					mark[0] = '*'
+				}
+				if c.Old {
+					mark[1] = '~'
 				}
 				fmt.Fprintf(w, "  %s %3d  #%-6d %s\n", mark, c.Score, c.Number, truncate(c.Title, 90))
 				if len(c.Reasons) > 0 {
@@ -127,6 +130,7 @@ func (a *app) printScan(results []repoScan, marked bool) {
 		}
 	}
 	fmt.Fprintln(w, "\n* = not seen before at this version")
+	fmt.Fprintln(w, "~ = created more than scan.maxAgeHours ago; watch does not report it as new")
 	if marked {
 		fmt.Fprintln(w, "seen state updated")
 	}

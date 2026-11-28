@@ -22,6 +22,10 @@ All notable changes to this project are documented here. The format follows
 - `watch` keeps a heartbeat, its last scan and babysit pass, the candidates of the last scan and recent errors in
   `watch.json`.
 - Babysit records the PR state, check counts and review decision it saw.
+- Profile scan filters: `scan.maxAgeHours` (default 6) keeps `watch` from reporting older issues that slide into the
+  listing window as new (`scan` lists them marked `~`); `scan.skipScopes` excludes `type(scope): ...` titles with a
+  listed scope segment; `scan.batchSize`/`scan.batchMinutes` (default 3 within 15 minutes) exclude issues one author
+  opened in a batch.
 
 ### Changed
 
@@ -31,6 +35,12 @@ All notable changes to this project are documented here. The format follows
 - With the `babysit` gate at `confirm`, a plain reply to review comments is shown for approval before it is posted.
 - Config edits (`bind --write` and the console) go through one update path that validates the result and, for the
   console, refuses to overwrite a file that changed since it was read.
+- `watch` re-reads and validates the config before every pass; gates, pools, profiles, `repos` and intervals apply
+  from the next pass, and an invalid config keeps the last good one with one warning per distinct error. Restarting
+  `watch` after a console edit is no longer needed.
+- Tracking issues (a `Tracking:` title or a `tracking` label) are excluded instead of only noted.
+- Claim detection also matches "claims", "picking this up", "pick this up", "picked it up", "I will take/pick up/work
+  on this", "took over", and the Chinese words for claiming and taking over.
 
 ## [0.2.0] - 2026-11-29
 

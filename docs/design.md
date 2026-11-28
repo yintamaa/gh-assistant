@@ -79,12 +79,22 @@ There are no built-in repositories. `examples/profiles/` holds hand-written prof
 Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is safe to re-run.
 
 1. **scan**: poll candidates with `gh`. Hard filters: any comment about claiming or taking the issue ("claim",
-   "claiming", "take over", "I'll take this"; a later `Abandon:` from the same person releases it), a linked open or
-   merged PR in the same repository (closing reference, cross-reference or connected event), an assignee, RFC/design
-   discussions, waiting for the reporter, and in `watch` issues younger than the grace period (60 s by default) so a
-   claim or PR link posted right after creation is seen first. The claim test is deliberately broad: a false
-   "claimed" only skips an issue, a missed one duplicates someone's work. Score by profile paths and keywords,
-   maintainer-authored follow-ups and size.
+   "claims", "claimed", "claiming", "take over", "I'll take this", "I will take/pick up/work on this", "picking this
+   up", "认领", "接手"; a later `Abandon:` from the same person releases it), a linked open or merged PR in the same
+   repository (closing reference, cross-reference or connected event), an assignee, RFC/design discussions, tracking
+   issues (a `Tracking:` title or a `tracking` label; one item needs its own issue first), waiting for the reporter,
+   and in `watch` issues younger than the grace period (60 s by default) so a claim or PR link posted right after
+   creation is seen first. The claim test is deliberately broad: a false "claimed" only skips an issue, a missed one
+   duplicates someone's work. Profile filters (`scan.*`): `skipScopes` excludes `type(scope): ...` titles where any
+   scope segment (split on `,` and `/`) is listed; `batchSize`/`batchMinutes` (3 within 15 minutes by default)
+   exclude issues one author opened in a batch, chained by the gap between consecutive issues and compared only
+   among the issues one scan reads, since a batch is usually planned work; `maxAgeHours` (6 by default) keeps `watch`
+   from reporting issues older than that as new. The listing is ordered by creation, so when newer issues are
+   closed, older ones slide into the window unseen; `scan` still lists them, marked old, and `run` accepts them.
+   Age and batches are listing-level rules applied by `scan` and `watch`; the other filters are per issue and are
+   re-applied by triage and the claim stage. The first issues of a batch can be reported before the rest of it
+   exists; the grace period narrows that window. Score by profile paths and keywords, maintainer-authored
+   follow-ups and size.
 2. **triage** (agent, read-only): re-apply the filters, clone or fetch the checkout, and ask for structured JSON
    `{fit, reason, location, size, plan, eta}` in a throwaway detached worktree of `origin/<default>` (the checkout's
    own working tree may be stale or on the user's branch). Not a fit: the job is discarded with the reason.
@@ -146,6 +156,12 @@ data always goes to a human.
 - Job files are written atomically (temp file, fsync, rename) with a schema version; files from a newer version are
   refused, not downgraded.
 - A restarted process resumes from the recorded stage: no duplicate claims, no duplicate PRs.
+- `watch` re-reads and validates `config.json` before every scan and every babysit pass (including those between
+  autoRun jobs) and swaps it in whole: gates, pools (for jobs created afterwards), profiles, `repos`, limits and
+  intervals change from that pass. One scan lists issues with the config it started with. A config that fails to
+  load or validate, an empty file (an editor halfway through saving) or a file that has disappeared keeps the last
+  good config; each distinct error is logged once (also to `watch.json`) until a load succeeds, and makes
+  `watch --once` exit non-zero. `identity` is resolved and checked against `gh` only at start.
 - Every external write records an intent first and a receipt after a read-back confirms it (section 8).
 
 ## 8. Write guard
@@ -222,7 +238,8 @@ config parser and writes it atomically.
   replace each other's session (cookies are scoped to the host, not the port). With `--allow-remote`, only this
   machine's addresses are accepted as `Host`, and verify commands cannot be set from the console (profile edits or
   bind drafts that carry them); plain HTTP is not encrypted, so an SSH tunnel to a loopback listener is the
-  recommended way to reach a console on another machine. A running `watch` keeps the config it started with.
+  recommended way to reach a console on another machine. A running `watch` reloads the config before each pass,
+  so console edits apply from its next pass.
 - **Text stays text.** The API returns JSON with HTML escaping; the page builds every element with `textContent`
   and never parses data as markup; links are only followed to `https://github.com/`; a strict
   Content-Security-Policy allows no inline script or style. Log tails are bounded (64 KiB) and stripped of terminal
