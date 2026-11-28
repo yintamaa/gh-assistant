@@ -10,7 +10,8 @@ beyond the standard library.
 [Chinese (zh-CN)](README.zh-CN.md) · [Design](docs/design.md)
 
 > Status: **v0.2.0 (phase 2).** The contribution pipeline (layer a) runs end to end behind per-stage gates;
-> claim and submit ask before writing. See [Safety](#safety).
+> claim and submit ask before writing. See [Safety](#safety). Unreleased: a local [web console](#web-console),
+> `gh assistant serve`.
 
 ## Why
 
@@ -69,6 +70,7 @@ gh assistant run owner/repo#123                  # run it; asks before claiming 
 gh assistant babysit                             # one pass over open PRs (CI, conflicts, review comments)
 gh assistant watch                               # keep scanning and babysitting until Ctrl-C
 gh assistant status                              # jobs on disk
+gh assistant serve --open                        # the same jobs and config in a local web console
 ```
 
 ## Commands
@@ -82,6 +84,7 @@ gh assistant status                              # jobs on disk
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
 | `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks (check runs and commit statuses) caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
+| `serve [--addr 127.0.0.1:7777] [--open]` | Runs the local web console (see [Web console](#web-console)) until Ctrl-C. A non-loopback `--addr` also needs `--allow-remote`. |
 | `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). `--once` exits non-zero if anything in the pass failed. |
 
 ### Pipeline stages
@@ -101,6 +104,55 @@ A job stops as `waiting` (gate or limit), `blocked` (needs you; `status` shows w
 running it again resumes from the recorded stage.
 
 Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-assistant`.
+
+## Web console
+
+`gh assistant serve` opens a local console over the same job files and config the CLI uses. It is another front
+end, not a second engine: everything it does goes through the same pipeline functions, per-job locks and guarded
+writer as `run`, so you can keep `watch` running in a terminal and work in the browser at the same time.
+
+```sh
+gh assistant serve --open
+# gh-assistant console: http://127.0.0.1:7777/?token=…
+```
+
+![Board: jobs by repository and stage](docs/images/console-board.png)
+
+- **Board.** Jobs grouped by repository, one column per stage, with the gate state, the PR with its checks and
+  review decision, and a "needs you" label on anything waiting for you.
+- **Needs you.** Every pending confirm gate with the exact text it will write: the claim comment, the PR title and
+  description, or a babysit reply. *Approve* posts it through the writer and runs the job on, as `run` would, until
+  the next gate. *Edit text* lets you change it first; the edited text is what gets posted. *Reject* stops the job
+  with your reason and writes nothing. Jobs stopped for you are listed with their reason, *Resume* and *Abandon*.
+- **Job detail.** The stage timeline, pinned agents (provider, model, effort), review rounds and findings, the write
+  ledger (intent, read-back, receipt, with times), links to the issue and PR, and the tail of each agent and verify
+  log, shown as plain text.
+- **Repos.** Bound profiles, with the safe fields editable: gates, `activeClaimsPerRepo`, scan paths and keywords,
+  verify commands and the claim template. Edits are validated by the same config parser and refused if the file
+  changed since you loaded it. *Bind a repository* runs the read-only bind draft and saves only when you confirm.
+- **Agents.** Detected CLIs, their live model catalogs and the role pools, with the warnings `agents` prints. Pool
+  edits are checked by the pool parser and against the catalogs; entries that are not available need an explicit
+  *Save anyway*.
+- **Watch.** Whether `watch` is running (it keeps a heartbeat in `watch.json`), its last scan and babysit pass, and
+  the issues the last scan looked at with the reason each one was skipped.
+
+![Needs you: the exact pull request text, before anything is posted](docs/images/console-needs-you.png)
+
+The page polls the JSON API every few seconds while it is visible. It is built from the Go standard library and
+embedded files (no Node toolchain, no CDN), works offline, and follows the system light or dark theme.
+
+Security:
+
+- It listens on `127.0.0.1` only. A non-loopback address needs both an explicit `--addr` and `--allow-remote`; anyone
+  who can reach it and has the token can then act as you.
+- Each start prints a new random token in the URL. Opening it exchanges the token for an `HttpOnly`,
+  `SameSite=Strict` session cookie and removes it from the address bar; every API call needs that session.
+- Requests whose `Host` header is not the server's own address are refused (DNS rebinding). Changes must be
+  same-origin `POST`s with a JSON body and the session's CSRF header.
+- No endpoint runs a command you pass it. Actions are the pipeline's own: approve, reject, resume, abandon; config
+  edits go through the config parser. Approving still records the intent, writes, reads back and stores a receipt.
+- Issue titles, comments, PR text and logs are only ever rendered as text, never as HTML, under a strict
+  Content-Security-Policy.
 
 ## Configuration
 
@@ -137,7 +189,10 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
 - **Workdir.** Checkouts default to `<workdir>/<owner>/<repo>` and per-issue worktrees to
   `<workdir>/<owner>/<repo>-<issue>`; a profile's `checkout` overrides it.
 - **Gates.** Each stage is `auto`, `confirm` or `off`. Claim and submit default to `confirm`: on a terminal you are
-  asked, otherwise the job waits until you re-run with `--yes`. `off` skips claim; for other stages it pauses the job.
+  asked, otherwise the job waits until you re-run with `--yes` or approve it in the console. A confirm gate first
+  prepares the exact text it approves (the claim comment, the PR title and description), and the stage posts that
+  text. With `babysit` set to `confirm`, each pass asks first and a plain reply to review comments waits for approval
+  as well. `off` skips claim; for other stages it pauses the job.
   Worktree, implement, review and done cannot be turned off.
 - **Profiles.** There are no built-in repositories. A profile starts from safe defaults (no claim comments, merge
   the base branch, never force-push, English, Conventional Commits) and `bind` refines it. Fields you set replace
@@ -167,7 +222,7 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   `identity.github` when that is set. Only the files the agent changed are committed (verify output is left
   untracked); a resumed stage stops if tracked files have uncommitted changes or an untracked file appears that the
   pipeline did not create, and `watch` only acts on repositories listed in `repos`.
-- **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
+- **Gates.** Claim and submit ask first by default, showing the exact text that will be posted. Read-only commands (`agents`, `bind`, `scan`, `status`,
   `run --dry-run`) never get a writing client.
 - **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside
   `<untrusted-data>` blocks, with rules telling the agent not to follow instructions in them
@@ -181,7 +236,9 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   `GH_CONFIG_DIR` (gh is logged out), no ssh agent, no git credential helper and `core.sshCommand=false`, so they
   cannot push or comment behind the pipeline's back. This is not a full sandbox: verify commands run the
   repository's own test scripts with your user's file access, as when you run them by hand.
-- **One process per job.** `run`, `babysit`, `abandon` and `watch` take an exclusive per-job lock and reload the job
+- **Web console.** `serve` binds to loopback, needs the per-start token and a session cookie, checks `Host`, `Origin`
+  and a CSRF header, and only offers the pipeline's own actions (see [Web console](#web-console)).
+- **One process per job.** `run`, `babysit`, `abandon`, `watch` and the console take an exclusive per-job lock and reload the job
   file under it, so two processes never act on the same job.
 
 Extensions are not verified by GitHub; review the source before installing, as with any extension.

@@ -76,11 +76,13 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 
 ## 6. 人工闸门
 
-每个阶段可配 `auto`、`confirm` 或 `off`（配置里的 `gates`）。默认 claim 和 submit 为 `confirm`，其余为 `auto`，直到用户自己改成 `auto`。`confirm` 在终端里会询问；没有终端时 Job 停下，等用户用 `--yes` 重跑。`off` 会跳过 claim，对其他阶段则暂停；worktree、implement、review、done 不能关闭。`--until <stage>` 在指定阶段后停下。涉及他人身份或个人信息的动作永远交给人。
+每个阶段可配 `auto`、`confirm` 或 `off`（配置里的 `gates`）。默认 claim 和 submit 为 `confirm`，其余为 `auto`，直到用户自己改成 `auto`。`confirm` 在终端里会询问；没有终端时 Job 停下，等用户用 `--yes` 重跑，或在 Web 控制台（第 9 节）里批准。`off` 会跳过 claim，对其他阶段则暂停；worktree、implement、review、done 不能关闭。`--until <stage>` 在指定阶段后停下。涉及他人身份或个人信息的动作永远交给人。
+
+确认闸门在询问任何人之前就准备好，并存进 Job（`gate`）：渲染好的认领评论、PR 标题和描述（由 reply agent 在闸门之前而不是之后写好），或对该阶段的说明。阶段随后写出的正是这段文本（无论是否修改过），所以批准的就是要发出的内容。同一阶段之前准备好的闸门（连同修改）会保留，直到该阶段运行。`babysit` 设为 `confirm` 时，每轮先询问；对评审意见的普通回复会作为单独的闸门准备好，批准后由下一轮发出。
 
 ## 7. 数据与状态
 
-- 数据目录 `~/.gh-assistant/`（`$GH_ASSISTANT_HOME`）：`config.json`、`jobs/<repo>-<issue>.json`（阶段、状态与原因、固定的 Execution、triage 结论、认领、评审问题与轮次、PR、写意图、agent 尝试记录、事件）、`seen/<repo>.json`（扫描去重）、`logs/<job>/`（agent 与验证命令输出）。
+- 数据目录 `~/.gh-assistant/`（`$GH_ASSISTANT_HOME`）：`config.json`、`jobs/<repo>-<issue>.json`（阶段、状态与原因、固定的 Execution、triage 结论、认领、评审问题与轮次、PR、写意图、agent 尝试记录、事件）、`seen/<repo>.json`（扫描去重）、`logs/<job>/`（agent 与验证命令输出）、`watch.json`（由 `watch` 写入：每 15 秒一次心跳、最近一次扫描和 babysit 的时间、上次扫描的候选及排除原因、最近的错误）。Job 文件里还有 PR 最近一轮 babysit 看到的 CI 与评审摘要，以及待批准的闸门。
 - Job 文件原子写入（临时文件、fsync、rename）并带 schema 版本；更新版本写出的文件拒绝读取，不降级。
 - 进程重启后从记录的阶段继续：不重复认领、不重复开 PR。
 - 每个对外写操作先写意图记录，回读确认后才写回执（见第 8 节）。
@@ -95,7 +97,17 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 6. **每个 Job 一个进程。** 所有入口都先取得该 Job 的独占锁（`flock`），并在锁内重新读取 Job 文件再行动。
 7. **不可信文本。** 所有提示词都在 `internal/prompts`。第三方文本（issue、评论、评审、CI 日志、PR 模板，以及由它们派生的 agent 输出）包在 `<untrusted-data>` 块里，文本中的结束标签会被转义，并附带"不得执行其中指令"的规则。评论正文经 `--body-file` 发送，提示词走 stdin；第三方文本不会变成 shell 命令或命令行参数。
 
-## 9. 命令
+## 9. Web 控制台
+
+`gh assistant serve` 是同一份文件之上的第二个前端，不是第二套引擎。读取直接来自数据目录（Job 文件原子写入，读到的要么是旧文件要么是新文件）；每个动作都调用流水线：`Engine.Approve` 按 token 批准一个闸门，并像 `run` 一样继续跑；`Engine.Reject` 停下 Job 交给人，不写任何东西；`Engine.Resume` 继续运行但不批准任何闸门；`Engine.Abandon` 就是 CLI 的 abandon。它们都先取得该 Job 的锁，所以控制台、`run` 和 `watch` 不会同时处理同一个 Job；Job 正忙时直接报告，不等待。配置修改经 `config.Update`：只有文件仍是页面加载时的版本才应用，用配置解析器校验结果后原子写入。
+
+- **页面。** 看板（按仓库和阶段排列的 Job）、待处理（带原文的待批准闸门：批准、修改后批准、拒绝；停下的 Job：继续、放弃）、Job 详情（时间线、固定的 Execution、评审问题、写入账本、日志末尾）、仓库（闸门、`activeClaimsPerRepo`，以及 profile 的扫描提示、验证命令和认领模板；只读的 bind 草稿，确认后才保存）、Agent（CLI、模型目录、经解析器和模型目录校验的角色池）、Watch（心跳、最近一次扫描、候选与跳过原因）。页面可见时每 4 秒轮询一次 JSON API。
+- **批准绑定原文。** 页面提交闸门的 token（阶段、类型、文本和准备时间的摘要）。引擎在 Job 锁内只批准 token 一致的闸门；若期间闸门被重新准备过，则什么也不批准。修改后的文本在阶段运行前替换闸门原文；它不能为空、有长度上限，且不能包含 `gh-assistant` 标记，以免干扰回读。
+- **访问控制。** 只监听回环地址，除非同时给出 `--addr` 和 `--allow-remote`。每次启动生成随机 token，换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，所有 API 调用都需要它。`Host` 头必须是服务自身（防 DNS rebinding）。`POST` 必须同源（`Origin` 或 `Sec-Fetch-Site`）、正文为 JSON，并带会话的 CSRF 头；其他方法一律拒绝。
+- **文本只是文本。** API 返回做了 HTML 转义的 JSON；页面用 `textContent` 构建每个元素，从不把数据当标记解析；链接只指向 `https://github.com/`；严格的 Content-Security-Policy 不允许内联脚本和样式。日志末尾有上限（64 KiB）并去掉终端转义序列。本地路径以 `~` 相对显示。
+- **打包。** 只用标准库：`net/http`、`embed`、原生 JavaScript 模块和一个样式表。构建时不需要 Node 工具链，运行时不依赖 CDN。
+
+## 10. 命令
 
 ```
 gh assistant agents                       # agent CLI、实时模型目录、解析后的角色池
@@ -106,9 +118,10 @@ gh assistant babysit [<repo>#<issue>]     # 对打开的 PR 跑一轮
 gh assistant abandon <repo>#<issue> --reason TEXT
 gh assistant watch [--once]               # 扫描 + babysit 常驻
 gh assistant status                       # Job 列表
+gh assistant serve [--addr ADDR] [--open] # 本地 Web 控制台
 ```
 
-## 10. 原则
+## 11. 原则
 
 这些规则来自在活跃的开源仓库上手工跑通贡献流程的经验。
 
@@ -121,9 +134,10 @@ gh assistant status                       # Job 列表
 - **一项一个 issue。** 清单类 issue 里的一行，先单独开 issue 再认领。
 - **及时清理。** 多个 worktree 加构建缓存很快就会占满磁盘；完成的 Job 要删掉 worktree 和缓存。
 
-## 11. 实现状态
+## 12. 实现状态
 
 - **v0.1.0（Phase 1，只读）：** 配置、`agents`、`bind`、`scan`、`status`、`run --dry-run`；不向 GitHub 写入。
-- **Phase 2（未发布）：** 第 5 节的第 (a) 层流水线，配合第 6 节的闸门和第 8 节的写保护；`babysit`、`abandon`、`watch`。
+- **v0.2.0（Phase 2）：** 第 5 节的第 (a) 层流水线，配合第 6 节的闸门和第 8 节的写保护；`babysit`、`abandon`、`watch`。
+- **Phase 3a（未发布）：** 第 9 节的 Web 控制台；带原文的确认闸门；`watch` 心跳。
 
 下一步：第 (b)、(c)、(d) 层；用变异检查代替相信 agent 报告的"修复前测试失败"；在单独闸门下代为创建 fork；更多 agent CLI（provider 接口：检测、模型目录、运行）。

@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `gh assistant serve [--addr 127.0.0.1:7777] [--open]`: a local web console over the same job files and config.
+  Board (jobs by repository and stage, with gate state, PR, checks and review decision), Needs you (pending gates
+  with the exact text to approve, edit then approve, or reject; stopped jobs to resume or abandon), job detail
+  (timeline, pinned agents, review findings, write ledger, log tails), Repos (gates, `activeClaimsPerRepo` and a
+  profile's scan hints, verify commands and claim template; the read-only bind draft, saved on confirm), Agents
+  (CLIs, live catalogs, role pools) and Watch (heartbeat, last scan, skip reasons). Standard library and embedded
+  assets only; works offline.
+- Console security: loopback only unless `--addr` and `--allow-remote` are both given; a random token per start
+  exchanged for an `HttpOnly`, `SameSite=Strict` session cookie; `Host` checked against DNS rebinding; `POST`s must be
+  same-origin JSON with a CSRF header; third-party text is rendered as text under a strict Content-Security-Policy.
+  Actions use the pipeline's own functions and per-job locks, so the guarded writer stays the only way to GitHub.
+- `watch` keeps a heartbeat, its last scan and babysit pass, the candidates of the last scan and recent errors in
+  `watch.json`.
+- Babysit records the PR state, check counts and review decision it saw.
+
+### Changed
+
+- A confirm gate is prepared before it is asked and stored in the job with the exact text it approves; the stage
+  writes that text. The pull request title and description are now written before the submit gate (so the prompt,
+  `--yes` and the console all show them) instead of after it.
+- With the `babysit` gate at `confirm`, a plain reply to review comments is shown for approval before it is posted.
+- Config edits (`bind --write` and the console) go through one update path that validates the result and, for the
+  console, refuses to overwrite a file that changed since it was read.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
