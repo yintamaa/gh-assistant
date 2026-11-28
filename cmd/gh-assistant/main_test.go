@@ -57,11 +57,14 @@ func TestStatusEmptyHome(t *testing.T) {
 	}
 }
 
-func TestRunWithoutDryRunIsNotImplemented(t *testing.T) {
+func TestRunNeedsABoundRepo(t *testing.T) {
 	t.Setenv("GH_ASSISTANT_HOME", t.TempDir())
 	code, _, errOut := runCLI(t, "run", "demo#1")
-	if code != 1 || !strings.Contains(errOut, "not implemented in phase 1") {
+	if code != 2 || !strings.Contains(errOut, "bind the repository first") {
 		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := runCLI(t, "run", "demo#1", "--until", "deploy"); code != 2 {
+		t.Fatalf("bad --until accepted: %d %q", code, errOut)
 	}
 }
 
@@ -99,6 +102,11 @@ func TestUsageErrors(t *testing.T) {
 		{"scan", "--repo", "nope"},
 		{"bind"},
 		{"bind", "example/demo", "--dry-run", "--write"},
+		{"abandon", "demo#1"},
+		{"babysit", "a#1", "b#2"},
+		{"run", "demo#1", "--offline"},
+		{"watch", "demo", "--once"},
+		{"run", "demo#1", "--dry-run", "--yes"},
 	}
 	for _, args := range cases {
 		if code, _, _ := runCLI(t, args...); code != 2 {

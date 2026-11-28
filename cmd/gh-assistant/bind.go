@@ -75,7 +75,7 @@ func (a *app) printDraft(d *bind.Draft) {
 	case d.Fork.Exists:
 		fmt.Fprintf(w, "  %s (%s)\n", d.Fork.FullName, d.Fork.URL)
 	case d.Fork.Command != "":
-		fmt.Fprintf(w, "  none yet; would run (not run in phase 1): %s\n", d.Fork.Command)
+		fmt.Fprintf(w, "  none yet; create it with (bind never runs it): %s\n", d.Fork.Command)
 	default:
 		fmt.Fprintln(w, "  not checked")
 	}

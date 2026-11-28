@@ -22,7 +22,7 @@ and `git` for everything that touches GitHub. It is written in Go with the stand
 All layers share two foundations: **repo binding** (section 3) and **multi-agent pools** (section 4).
 
 **(a) Contribute to others' repositories.** scan → triage → claim → implement → independent review → submit →
-babysit until merged. Phase 1 implements the read-only parts: scan, agent resolution and the job plan.
+babysit until merged. Implemented in phase 2 (`run`, `babysit`, `abandon`, `watch`); section 5.
 
 **(b) Merge gate for your own repositories** (roadmap). An agent reviews incoming PRs and must back each finding with
 evidence (file, line, reproduction), graded P0–P3. Mutation checks confirm the PR's tests fail without the change.
@@ -76,52 +76,111 @@ There are no built-in repositories. `examples/profiles/` holds hand-written prof
 
 ## 5. Pipeline (layer a)
 
-1. **scan**: poll candidates with `gh`. Hard filters: an active `Claim:`/`Take over:`, a linked open PR in the same
-   repository, an assignee, RFC/design discussions, waiting for the reporter. Score by profile paths and keywords,
-   maintainer-authored follow-ups and size. Open PRs in forks, merged PRs that reference the issue and checklist
-   issues are reported as notes.
-2. **triage** (agent): confirm on the local checkout that the problem still exists, locate the change and estimate
-   its size; record why when a candidate is dropped.
-3. **claim**: post the claim the profile asks for, before implementing. A checklist item gets its own issue first.
-   Renew before the claim goes stale; post `Abandon:` when giving up.
-4. **implement** (agent): in a dedicated worktree, write a test that reproduces the problem and fails before the fix,
-   then fix it, then run the profile's verify commands.
-5. **review** (a different agent): review against the base branch; confirmed findings go back to implement. Repeat
-   until clean or until `reviewRounds`; past the limit, stop and hand over to a human.
-6. **submit**: merge the latest base branch (no rebase, no force-push unless the profile allows it), push to the fork,
-   open the PR from the template; ask maintainers for labels you cannot add.
-7. **babysit**: on events and periodically, check CI, conflicts and reviews. Merge the base branch on conflicts, fix
-   failures caused by the change, ask for re-runs of unrelated flakes, route review comments to implement/reply.
-   Large rewrites, contradictions or requests to split or close go to a human.
-8. **done**: after merge or close, remove the worktree, release the claim, record the outcome.
+Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is safe to re-run.
+
+1. **scan**: poll candidates with `gh`. Hard filters: any comment about claiming or taking the issue ("claim",
+   "claiming", "take over", "I'll take this"; a later `Abandon:` from the same person releases it), a linked open or
+   merged PR in the same repository (closing reference, cross-reference or connected event), an assignee, RFC/design
+   discussions, waiting for the reporter, and in `watch` issues younger than the grace period (60 s by default) so a
+   claim or PR link posted right after creation is seen first. The claim test is deliberately broad: a false
+   "claimed" only skips an issue, a missed one duplicates someone's work. Score by profile paths and keywords,
+   maintainer-authored follow-ups and size.
+2. **triage** (agent, read-only): re-apply the filters, clone or fetch the checkout, and ask for structured JSON
+   `{fit, reason, location, size, plan, eta}` in a throwaway detached worktree of `origin/<default>` (the checkout's
+   own working tree may be stale or on the user's branch). Not a fit: the job is discarded with the reason.
+3. **claim**: right before posting, read the issue again (no new claim, no linked PR) and check
+   `activeClaimsPerRepo` against jobs that hold a live claim; then post the profile's claim template. Renew every
+   `renewHours` until the PR is open (`run`, `babysit` and `watch` all check); `gh assistant abandon` posts `Abandon:`.
+4. **worktree**: `<checkout>-<issue>` on `fix/<issue>-<slug>` from `origin/<default>` (the checkout's `origin` must
+   be the upstream). The identity from the config, or derived from `git config` / `gh api user`, is passed as
+   `-c user.name=… -c user.email=…` on every commit, merge and rebase the pipeline makes; no git config is written,
+   since a linked worktree shares its config with the user's checkout. An existing directory is taken over only if
+   it is a worktree of the checkout, on the job's branch, without uncommitted changes, and that is checked again
+   whenever a later stage resumes.
+5. **implement** (agent, writes limited to the worktree): a failing test first, then the fix; then the pipeline runs
+   the profile's verify commands (from the user's config only) and commits with the agent's message. A verify
+   failure goes back to the agent once with the log; after that the job blocks.
+6. **review** (a different agent; agents that differ from the one that actually implemented are tried first):
+   `codex review --base origin/<default>` (forced read-only) for codex reviewers, whose free-text output counts as
+   clean only after a structured review by the same model (reading `git diff` itself) agrees; a structured review
+   prompt for others; a diff too large for a prompt (200 KiB) is never truncated but left to a reviewer that reads the repository. Review output
+   with neither findings nor an explicit "no issues" verdict counts as a failed review, not a clean one. P0–P2
+   findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human. The reviewed
+   commit is recorded: if the branch moves before submit (an agent resolved merge conflicts, or the user committed),
+   it is reviewed again, and agent changes made during babysit are reviewed before they are pushed.
+7. **submit**: merge the latest `origin/<default>` (rebase only when the profile says so and allows force-pushing),
+   resolve conflicts with the implement agent, re-run verify, push to the fork, open the PR (reply agent fills the
+   template; the body always contains `Fixes #N`); if labels are needed but `canAdd` is false, post one comment asking
+   a maintainer. A missing fork stops the job with the `gh repo fork` command to run.
+8. **babysit** (`gh assistant babysit`, and hourly in `watch`): merged or closed → done. Conflicts → merge the base
+   branch, verify, push. Failing checks → if the same check failed on one of the base branch's five latest commits it
+   is unrelated and a maintainer is asked to re-run it; otherwise the implement agent fixes it with the failed log.
+   New comments and reviews from others → the reply agent decides `fix`, `reply`, `human` or `none`; `human` (redesign,
+   split, close, anything about people) blocks the job.
+9. **done**: remove the worktree (kept if it has uncommitted changes) and record the outcome.
+
+Agent calls go through the role's pool in order; a failure or quota error moves to the next entry, and every
+attempt is recorded in the job with a pointer to its log under `logs/<job>/`.
 
 ## 6. Human gates
 
-Each stage can be `auto`, `confirm` or `off`. Default: scan, triage, implement and review run automatically; claim and
-submit run automatically within `activeClaimsPerRepo`. Anything that involves another person's identity or personal
+Each stage can be `auto`, `confirm` or `off` (`gates` in the config). Defaults: claim and submit are `confirm`, the
+others `auto`, until the user sets them to `auto`. A confirm gate asks on a terminal; without one the job waits until
+it is re-run with `--yes`. `off` skips claim and pauses at other stages; worktree, implement, review and done cannot
+be turned off. `--until <stage>` stops after a stage. Anything that involves another person's identity or personal
 data always goes to a human.
 
 ## 7. Data and state
 
 - Data directory `~/.gh-assistant/` (`$GH_ASSISTANT_HOME`): `config.json`, `jobs/<repo>-<issue>.json` (stage,
-  Executions, review rounds, PR number, log pointer), `seen/<repo>.json` (scan dedupe), `logs/`.
+  status and reason, pinned Executions, triage verdict, claim, review findings and rounds, PR, intents, agent
+  attempts, events), `seen/<repo>.json` (scan dedupe), `logs/<job>/` (agent and verify output).
 - Job files are written atomically (temp file, fsync, rename) with a schema version; files from a newer version are
   refused, not downgraded.
 - A restarted process resumes from the recorded stage: no duplicate claims, no duplicate PRs.
-- Every external write records an intent first and a receipt after success. When the outcome is unknown, read back
-  before deciding whether to retry.
+- Every external write records an intent first and a receipt after a read-back confirms it (section 8).
 
 ## 8. Write guard
 
-Phase 1 must not write to GitHub, and the code makes that structural:
-
-1. One interface, `githubWriter`, is the only path for comments, pushes and pull requests. The phase-1
-   implementation refuses every call.
-2. The `gh`/`git` runner checks every invocation against a read-only allowlist before starting a process: no
-   `gh issue comment`, `gh pr create`, `gh repo fork`, `git push`, REST calls with fields or non-GET methods, or
-   GraphQL mutations.
-
-Phase 2 replaces the writer with a real one behind intent/receipt records and the gates of section 6.
+1. **One writer.** `githubWriter` (in `internal/pipeline`) is the only path for issue comments, PR comments, pushes
+   and PR creation. Commands that must not write (`agents`, `bind`, `scan`, `status`, `run --dry-run`) never get one;
+   the engine itself only gets a real writer when writes are enabled, otherwise a refusing one.
+2. **Intent, perform, read back, receipt.** `Engine.write` first returns the receipt of a completed intent. Otherwise
+   it reads back (an earlier run may have performed the write and crashed before recording it), then persists a
+   pending intent, performs the write and reads back again: a comment carrying the job's hidden marker
+   (`<!-- gh-assistant job=… intent=… -->`) posted by the viewer, the fork branch at the expected sha
+   (`git ls-remote`), or a PR whose head is `<fork owner>:<branch>` and whose body carries the marker (in any state)
+   or, without it, an open PR against the default branch. Only a confirming read-back stores the receipt.
+   A failed or unknown write stays pending and is read back first next time; a write that reports success but does not
+   read back is marked `mismatch` and blocks the job.
+3. **Only reviewed commits leave the machine.** `push` refuses any HEAD other than the recorded reviewed commit;
+   submit and babysit send moved branches back through review first. With `forcePush`, the lease is only taken over
+   the sha this job pushed last; a fork branch at any other commit blocks the job. The reviewed sha is pinned before
+   the reviewer starts and discarded if HEAD moves during review or verify. Writes need the viewer's login (which must
+   match `identity.github` when set), and read-back only accepts that account's comments. A resumed stage refuses a
+   worktree with uncommitted changes to tracked files or untracked files the pipeline did not create; commits stage
+   only the paths the agent changed (`git add -A -- <paths>`), never verify output. Pushes use `--no-follow-tags`.
+4. **Narrow allowlist.** The `gh`/`git` runner checks every invocation before starting a process. Reads stay allowed.
+   GitHub writes are exactly `gh issue comment N --repo R --body-file F`, `gh pr comment …` (same shape),
+   `gh pr create --repo --base --head owner:branch --title --body-file [--draft]` and
+   `git push <fork remote> <sha|HEAD>:refs/heads/<branch>`. `--force-with-lease=refs/heads/<branch>:<sha>` on the same
+   branch is allowed only with `profile.forcePush`; `--force`, `+` refspecs, deletions, `--mirror`/`--all`/`--tags`,
+   other remotes and the protected default branch are refused. Local mutations are limited to clone from
+   `https://github.com/`, `worktree add/remove/prune`, `config --local user.name|user.email`, `remote add <fork>`,
+   `add -A`, `commit -F`, `merge --no-edit <ref>`/`--abort`, and `rebase` only with force-push allowed. Everything else
+   (`gh repo fork`/`delete`, `gh pr merge`, `git reset`, `branch -D`, REST writes, GraphQL mutations) is refused.
+5. **No credentials for agents and scripts.** Agent CLIs and verify commands run with an environment that drops
+   `GH_TOKEN`/`GITHUB_TOKEN`, points `GH_CONFIG_DIR` at an empty directory, removes the ssh agent and git credential
+   helpers and sets `core.sshCommand=false`; Claude Code is never given Bash (`--tools` limits the tools that exist)
+   and does not load the repository's `.claude` settings or MCP servers. Agent answers are validated against the
+   task's JSON Schema; an invalid answer moves to the next agent in the pool. This keeps them from writing to GitHub
+   around the ledger; it is not a full sandbox for the repository's own test scripts.
+6. **One process per job.** Every entry point takes an exclusive per-job lock (`flock`) and reloads the job file under
+   it before acting.
+7. **Untrusted text.** All prompts live in `internal/prompts`. Third-party text (issue, comments, reviews, CI logs, PR
+   template, and agent output derived from them) is wrapped in `<untrusted-data>` blocks whose closing tag is
+   neutralised inside the text, under rules that forbid following instructions found there. Comment bodies are sent
+   with `--body-file`, prompts on stdin; no third-party text becomes a shell command or an argument.
 
 ## 9. Commands
 
@@ -129,9 +188,11 @@ Phase 2 replaces the writer with a real one behind intent/receipt records and th
 gh assistant agents                       # agent CLIs, live model catalogs, resolved role pools
 gh assistant bind <owner/repo> [--write]  # draft a profile from the repository's docs
 gh assistant scan [--repo ID]             # candidates and exclusion reasons
-gh assistant run <repo>#<issue> --dry-run # job plan (execution is phase 2)
+gh assistant run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]
+gh assistant babysit [<repo>#<issue>]     # one pass over open PRs
+gh assistant abandon <repo>#<issue> --reason TEXT
+gh assistant watch [--once]               # scan + babysit loop
 gh assistant status                       # jobs
-gh assistant watch                        # roadmap: scan + babysit loop
 ```
 
 ## 10. Principles
@@ -153,17 +214,11 @@ These rules come from running the contribution loop by hand on busy open-source 
 - **One item, one issue.** A line in a checklist issue gets its own issue before it is claimed.
 - **Clean up.** Many worktrees and build caches fill disks quickly; finished jobs remove their worktree and caches.
 
-## 11. Phase 1 status
+## 11. Status
 
-Implemented, all read-only:
+- **v0.1.0 (phase 1, read-only):** config, `agents`, `bind`, `scan`, `status`, `run --dry-run`; no GitHub writes.
+- **Phase 2 (unreleased):** the layer (a) pipeline of section 5 with the gates of section 6 and the write guard of
+  section 8; `babysit`, `abandon`, `watch`.
 
-- Config with role pools, workdir, limits, identity overrides and profiles; warnings when review reuses the
-  implement pool.
-- `agents`, `bind` (print, or `--write` to the local config), `scan` (`--mark-seen` writes local dedupe state only),
-  `status`, `run --dry-run`.
-- The write guard of section 8.
-
-Next (phase 2): triage agent calls with structured output; claims with intent/receipt and renewal; worktree
-lifecycle; the implement/review loop with bounded rounds and pool fallback; submit; babysit and `watch`; the gates of
-section 6. Then layers (b), (c) and (d), and more agent CLIs (provider interface: detect, model
-catalog, run).
+Next: layers (b), (c) and (d); mutation checks instead of trusting the agent's "the test failed before the fix";
+creating forks behind their own gate; more agent CLIs (provider interface: detect, model catalog, run).

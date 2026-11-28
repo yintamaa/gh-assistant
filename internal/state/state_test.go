@@ -127,3 +127,28 @@ func TestSeenRoundTrip(t *testing.T) {
 		t.Fatal("bad repo id accepted")
 	}
 }
+
+func TestLockIsExclusive(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	unlock, err := s.Lock("demo-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lock("demo-1"); err == nil {
+		t.Fatal("second lock acquired")
+	}
+	other, err := s.Lock("demo-2")
+	if err != nil {
+		t.Fatalf("lock on another job: %v", err)
+	}
+	other()
+	unlock()
+	again, err := s.Lock("demo-1")
+	if err != nil {
+		t.Fatalf("lock after unlock: %v", err)
+	}
+	again()
+	if jobs, errs := s.List(); len(jobs) != 0 || len(errs) != 0 {
+		t.Fatalf("lock files listed as jobs: %v %v", jobs, errs)
+	}
+}
