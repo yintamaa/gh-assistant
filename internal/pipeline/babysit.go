@@ -71,6 +71,11 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 			if out, err := e.verify(ctx, jc); err != nil {
 				return block("verify fails on unpushed commit %s: %v\n%s", short(head), err, out)
 			}
+			if now, err := jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
+				return err
+			} else if now != head {
+				return fmt.Errorf("HEAD moved during verify (%s -> %s); retrying next pass", short(head), short(now))
+			}
 			job.VerifiedSHA = head
 		}
 		if err := e.ensureReviewed(ctx, jc, "unpushed commits"); err != nil {

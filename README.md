@@ -82,7 +82,7 @@ gh assistant status                              # jobs on disk
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
 | `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
-| `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds`. |
+| `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). `--once` exits non-zero if anything in the pass failed. |
 
 ### Pipeline stages
 

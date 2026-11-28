@@ -181,11 +181,15 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 	}
 	// Triage reads a throwaway detached worktree at origin/<default>, not the
 	// checkout, whose working tree may be stale or on the user's own branch.
-	snapshot := fmt.Sprintf("%s-triage-%d", jc.checkout, job.Issue)
-	if fileExists(snapshot) {
-		if err := jc.gh.WorktreeRemove(ctx, jc.checkout, snapshot); err != nil {
-			return block("stale triage snapshot %s could not be removed: %v", snapshot, err)
-		}
+	// The snapshot path is unique to this run, so nothing else is ever
+	// removed in its place.
+	reserved, err := os.MkdirTemp(filepath.Dir(jc.checkout), fmt.Sprintf("%s-triage-%d-", filepath.Base(jc.checkout), job.Issue))
+	if err != nil {
+		return err
+	}
+	snapshot := reserved
+	if err := os.Remove(reserved); err != nil { // git worktree add creates it
+		return err
 	}
 	if err := jc.gh.WorktreeAddDetached(ctx, jc.checkout, snapshot, "origin/"+jc.prof.DefaultBranch); err != nil {
 		return err
@@ -328,11 +332,17 @@ func (e *Engine) worktree(ctx context.Context, jc *jobCtx) error {
 			return err
 		}
 		if sha, _ := jc.gh.RevParse(ctx, jc.checkout, "refs/heads/"+job.Branch); sha != "" {
+			if !job.BranchCreated {
+				return block("branch %s already exists in %s and was not created by this job; rename or delete it, then re-run", job.Branch, jc.checkout)
+			}
 			if err := jc.gh.WorktreeAddExisting(ctx, jc.checkout, job.Worktree, job.Branch); err != nil {
 				return err
 			}
-		} else if err := jc.gh.WorktreeAdd(ctx, jc.checkout, job.Worktree, job.Branch, "origin/"+prof.DefaultBranch); err != nil {
-			return err
+		} else {
+			if err := jc.gh.WorktreeAdd(ctx, jc.checkout, job.Worktree, job.Branch, "origin/"+prof.DefaultBranch); err != nil {
+				return err
+			}
+			job.BranchCreated = true
 		}
 	}
 	job.Stage = "implement"
@@ -356,12 +366,6 @@ const maxVerifyAttempts = 2
 func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementContext, fallbackMsg string) (implementAnswer, error) {
 	job := jc.job
 	var ans implementAnswer
-	// skip holds untracked files that are not the agent's: verify output
-	// from earlier runs. Only the agent's changes are committed.
-	skip := map[string]bool{}
-	for _, a := range job.Artifacts {
-		skip[a] = true
-	}
 	var paths []string
 	for attempt := 1; ; attempt++ {
 		prompt := prompts.Implement(e.issueFor(ctx, jc), jc.promptProfile(), ctxt)
@@ -374,26 +378,19 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 		if err != nil {
 			return ans, err
 		}
+		// The agent's changes: everything changed except earlier verify
+		// output (recorded by verify).
+		artifacts := map[string]bool{}
+		for _, a := range job.Artifacts {
+			artifacts[a] = true
+		}
 		paths = paths[:0]
 		for _, p := range changed {
-			if !skip[p] {
+			if !artifacts[p] {
 				paths = append(paths, p)
 			}
 		}
 		out, err := e.verify(ctx, jc)
-		_, untracked, serr := jc.gh.Status(ctx, job.Worktree)
-		if serr != nil {
-			return ans, serr
-		}
-		agentPaths := map[string]bool{}
-		for _, p := range paths {
-			agentPaths[p] = true
-		}
-		for _, u := range untracked {
-			if !agentPaths[u] {
-				skip[u] = true // created by verify
-			}
-		}
 		if err == nil {
 			break
 		}
@@ -419,11 +416,6 @@ func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementC
 		if err := jc.gh.Commit(ctx, job.Worktree, msg+"\n", paths); err != nil {
 			return ans, err
 		}
-	}
-	// What is left untracked now is verify output; remember it so a resumed
-	// stage can tell it from files someone else added.
-	if _, untracked, err := jc.gh.Status(ctx, job.Worktree); err == nil {
-		job.Artifacts = untracked
 	}
 	if head, err := jc.gh.HeadSHA(ctx, job.Worktree); err == nil {
 		job.VerifiedSHA = head
@@ -479,6 +471,31 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(noauth)
+	// Untracked files that appear while verify runs are its output: record
+	// them so they are never committed and never mistaken for someone
+	// else's files.
+	_, before, err := jc.gh.Status(ctx, job.Worktree)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_, after, err := jc.gh.Status(ctx, job.Worktree)
+		if err != nil {
+			return
+		}
+		had := map[string]bool{}
+		for _, f := range before {
+			had[f] = true
+		}
+		for _, f := range job.Artifacts {
+			had[f] = true
+		}
+		for _, f := range after {
+			if !had[f] {
+				job.Artifacts = append(job.Artifacts, f)
+			}
+		}
+	}()
 	for i, cmdline := range jc.prof.Verify {
 		vctx, cancel := context.WithTimeout(ctx, timeout)
 		cmd := exec.CommandContext(vctx, "sh", "-c", cmdline)
@@ -758,16 +775,16 @@ func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 		if !ok {
 			return block("remote %q points at %s (push %s), not the configured fork %s; fix the remote or profile.fork", prof.ForkRemote, fetchURL, strings.Join(pushURLs, ", "), url)
 		}
+		if err := e.checkForkParent(ctx, jc); err != nil {
+			return err
+		}
 		return e.setForkOwner(jc)
 	}
 	if url == "" {
 		return block("no fork URL: set profile.fork or let gh-assistant read your GitHub login")
 	}
-	if prof.Fork == "" {
-		r, err := jc.gh.GetRepo(ctx, e.Identity.Login+"/"+prof.Name())
-		if err != nil || !r.Fork {
-			return block("no fork %s/%s found; create it with `gh repo fork %s --clone=false --remote=false` and re-run", e.Identity.Login, prof.Name(), prof.Upstream)
-		}
+	if err := e.checkForkParent(ctx, jc); err != nil {
+		return err
 	}
 	if err := jc.gh.AddRemote(ctx, job.Worktree, prof.ForkRemote, url); err != nil {
 		return err
@@ -775,6 +792,29 @@ func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 	// URL rewriting (insteadOf / pushInsteadOf) can still send pushes
 	// elsewhere: check the effective URLs of the new remote too.
 	return e.ensureForkRemote(ctx, jc)
+}
+
+// checkForkParent makes sure a derived fork (<login>/<name>) is a fork of
+// this upstream and not an unrelated repository of the same name. A fork set
+// explicitly in the profile is the user's choice and is not looked up.
+func (e *Engine) checkForkParent(ctx context.Context, jc *jobCtx) error {
+	prof := jc.prof
+	if prof.Fork != "" {
+		return nil
+	}
+	name := e.Identity.Login + "/" + prof.Name()
+	r, err := jc.gh.GetRepo(ctx, name)
+	if err != nil || !r.Fork {
+		return block("no fork %s found; create it with `gh repo fork %s --clone=false --remote=false` and re-run", name, prof.Upstream)
+	}
+	if r.Parent == nil || !strings.EqualFold(r.Parent.FullName, prof.Upstream) {
+		parent := "unknown"
+		if r.Parent != nil {
+			parent = r.Parent.FullName
+		}
+		return block("%s is a fork of %s, not %s; set profile.fork to your fork of %s", name, parent, prof.Upstream, prof.Upstream)
+	}
+	return nil
 }
 
 var ownerFromURLRe = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/`)

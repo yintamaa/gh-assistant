@@ -214,6 +214,9 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 	if sha != job.ReviewedSHA {
 		return block("refusing to push %s: it is not the reviewed commit (%s)", short(sha), short(job.ReviewedSHA))
 	}
+	if sha != job.VerifiedSHA {
+		return block("refusing to push %s: it is not the verified commit (%s)", short(sha), short(job.VerifiedSHA))
+	}
 	remoteSHA, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, prof.ForkRemote, job.Branch)
 	if err != nil {
 		return fmt.Errorf("read fork branch: %w", err)

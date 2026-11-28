@@ -67,7 +67,7 @@ gh assistant status                              # 磁盘上的 Job
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
 | `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
-| `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job。 |
+| `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。`--once` 在本轮有任何操作失败时以非零退出。 |
 
 ### 流水线阶段
 

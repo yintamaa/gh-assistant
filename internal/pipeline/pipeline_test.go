@@ -1037,6 +1037,34 @@ func TestMaintainerPushToPRBranchStopsBabysit(t *testing.T) {
 	}
 }
 
+func TestDerivedForkMustExistAndBelongToUpstream(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.cfg.Profiles["demo"]
+	p.Fork = "" // derive git@github.com:bot-login/demo.git
+	e.cfg.Profiles["demo"] = p
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "no fork bot-login/demo found") || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestExistingBranchOfTheSameNameIsNotReused(t *testing.T) {
+	e := newEnv(t, "")
+	gitRun(t, e.checkout, "branch", "fix/1-bug-in-demo", "origin/main")
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Stage != "worktree" || job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "not created by this job") {
+		t.Fatalf("stage=%s status=%s reason=%s", job.Stage, job.Status, job.Reason)
+	}
+}
+
 func TestWritesDisabledRefuses(t *testing.T) {
 	e := newEnv(t, "")
 	e.eng.AllowWrites = false

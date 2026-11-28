@@ -23,7 +23,8 @@ func TestPromptsQuoteThirdPartyText(t *testing.T) {
 	cases := map[string]string{
 		"triage":    Triage(is, p),
 		"implement": Implement(is, p, ImplementContext{Comments: []string{"COMMENT-X"}, CheckLog: "LOG-X", CheckName: ""}),
-		"ci":        Implement(is, p, ImplementContext{CheckName: "unit", CheckLog: "LOG-X"}),
+		"ci":        Implement(is, p, ImplementContext{CheckName: "CHECK-X", CheckLog: "LOG-X"}),
+		"conflicts": Implement(is, p, ImplementContext{Conflicts: []string{"FILE-X"}}),
 		"review":    Review(is, p, "DIFF-X"),
 		"pr":        PRBody(is, p, "TEMPLATE-X", "SUMMARY-X", "STAT-X"),
 		"comments":  Comments(is, []string{"COMMENT-X"}),
@@ -32,7 +33,7 @@ func TestPromptsQuoteThirdPartyText(t *testing.T) {
 		if !strings.HasPrefix(prompt, "SECURITY RULES") {
 			t.Errorf("%s: missing security rules", name)
 		}
-		for _, marker := range []string{"TITLE-X", "BODY-X", "COMMENT-X", "LOG-X", "DIFF-X", "TEMPLATE-X", "SUMMARY-X", "STAT-X"} {
+		for _, marker := range []string{"TITLE-X", "BODY-X", "COMMENT-X", "LOG-X", "DIFF-X", "TEMPLATE-X", "SUMMARY-X", "STAT-X", "CHECK-X", "FILE-X"} {
 			i := strings.Index(prompt, marker)
 			if i < 0 {
 				continue

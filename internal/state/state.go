@@ -155,6 +155,9 @@ type Job struct {
 	// ReviewedSHA is the commit the last clean review saw; submit re-reviews
 	// when the branch moved for any reason other than a clean merge.
 	ReviewedSHA string `json:"reviewedSHA,omitempty"`
+	// BranchCreated records that this job created its branch; an existing
+	// branch of the same name is only reused when it did.
+	BranchCreated bool `json:"branchCreated,omitempty"`
 	// VerifiedSHA is the last commit whose verify commands passed.
 	VerifiedSHA string `json:"verifiedSHA,omitempty"`
 	// Artifacts are untracked files the pipeline's own verify runs left in
