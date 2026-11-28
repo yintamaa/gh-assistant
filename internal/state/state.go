@@ -17,11 +17,103 @@ import (
 )
 
 // SchemaVersion is the job file format written by this build. Files with a
-// newer version are refused rather than silently downgraded.
-const SchemaVersion = 1
+// newer version are refused rather than silently downgraded; version 1 files
+// (phase 1 plans) are read and upgraded on the next save.
+const SchemaVersion = 2
 
 // Stages in pipeline order.
-var Stages = []string{"triage", "claim", "implement", "review", "submit", "babysit", "done"}
+var Stages = []string{"triage", "claim", "worktree", "implement", "review", "submit", "babysit", "done"}
+
+// Job statuses.
+const (
+	StatusActive    = "active"    // runnable; Stage is the next stage to run
+	StatusWaiting   = "waiting"   // a confirm gate is waiting for approval
+	StatusBlocked   = "blocked"   // needs a human; Reason says why
+	StatusDiscarded = "discarded" // triage or a filter decided not to do it
+	StatusAbandoned = "abandoned" // given up after claiming
+	StatusDone      = "done"      // merged or closed and cleaned up
+)
+
+var statuses = map[string]bool{"": true, StatusActive: true, StatusWaiting: true, StatusBlocked: true, StatusDiscarded: true, StatusAbandoned: true, StatusDone: true}
+
+// Terminal reports whether no further stage will run.
+func (j Job) Terminal() bool {
+	return j.Status == StatusDiscarded || j.Status == StatusAbandoned || j.Status == StatusDone
+}
+
+// Intent states.
+const (
+	IntentPending  = "pending"  // recorded before the write; outcome unknown until read back
+	IntentDone     = "done"     // performed and confirmed by read-back
+	IntentMismatch = "mismatch" // performed but read-back disagreed; a human must look
+)
+
+// Intent is one external write. It is persisted before the write is
+// performed and completed only after a read-back confirms it, so a crash
+// between the two never leads to a duplicate: the next run reads back first.
+type Intent struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`   // issue-comment, pr-comment, push, pr-create
+	Target    string    `json:"target"` // owner/repo#N, remote:branch
+	Expect    string    `json:"expect,omitempty"`
+	State     string    `json:"state"`
+	Receipt   string    `json:"receipt,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	DoneAt    time.Time `json:"doneAt,omitempty"`
+}
+
+// Triage is the triage agent's verdict.
+type Triage struct {
+	Fit      bool     `json:"fit"`
+	Reason   string   `json:"reason"`
+	Location []string `json:"location"`
+	Size     string   `json:"size"`
+	Plan     string   `json:"plan"`
+	ETA      string   `json:"eta"`
+}
+
+// Finding is one review finding.
+type Finding struct {
+	Severity string `json:"severity"` // P0..P3
+	Title    string `json:"title"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// Attempt records one agent call.
+type Attempt struct {
+	Role   string    `json:"role"`
+	Agent  string    `json:"agent"`
+	At     time.Time `json:"at"`
+	OK     bool      `json:"ok"`
+	Error  string    `json:"error,omitempty"`
+	LogRef string    `json:"log,omitempty"`
+}
+
+// Event is one line of the job's history.
+type Event struct {
+	At      time.Time `json:"at"`
+	Stage   string    `json:"stage"`
+	Message string    `json:"message"`
+}
+
+// ClaimState tracks the claim comment.
+type ClaimState struct {
+	URL       string    `json:"url,omitempty"`
+	PostedAt  time.Time `json:"postedAt,omitempty"`
+	RenewedAt time.Time `json:"renewedAt,omitempty"`
+	Renewals  int       `json:"renewals,omitempty"`
+}
+
+// BabysitState tracks what babysit has already handled.
+type BabysitState struct {
+	LastCheck time.Time `json:"lastCheck,omitempty"`
+	// Handled holds IDs of review comments, threads and check runs already
+	// acted on.
+	Handled []string `json:"handled,omitempty"`
+}
 
 // Job is one issue's pipeline run.
 type Job struct {
@@ -32,6 +124,8 @@ type Job struct {
 	Issue    int    `json:"issue"`
 	Title    string `json:"title,omitempty"`
 	Stage    string `json:"stage"`
+	Status   string `json:"status,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 	// Executions are pinned per role when the job is queued.
 	Executions map[string]agents.Execution   `json:"executions"`
 	Fallbacks  map[string][]agents.Execution `json:"fallbacks,omitempty"`
@@ -41,10 +135,80 @@ type Job struct {
 	Verify     []string                      `json:"verify,omitempty"`
 	PRTemplate string                        `json:"prTemplate,omitempty"`
 	PR         int                           `json:"pr,omitempty"`
+	PRURL      string                        `json:"prURL,omitempty"`
+	ForkOwner  string                        `json:"forkOwner,omitempty"`
+	HeadSHA    string                        `json:"headSHA,omitempty"`
 	Rounds     int                           `json:"reviewRounds,omitempty"`
 	Log        string                        `json:"log,omitempty"`
+	Triage     *Triage                       `json:"triage,omitempty"`
+	Claim      *ClaimState                   `json:"claim,omitempty"`
+	Findings   []Finding                     `json:"findings,omitempty"`
+	Summary    string                        `json:"summary,omitempty"`
+	CommitMsg  string                        `json:"commitMessage,omitempty"`
+	PRTitle    string                        `json:"prTitle,omitempty"`
+	Intents    []Intent                      `json:"intents,omitempty"`
+	Attempts   []Attempt                     `json:"attempts,omitempty"`
+	Events     []Event                       `json:"events,omitempty"`
+	Babysit    *BabysitState                 `json:"babysit,omitempty"`
+	Outcome    string                        `json:"outcome,omitempty"`
 	CreatedAt  time.Time                     `json:"createdAt"`
 	UpdatedAt  time.Time                     `json:"updatedAt"`
+}
+
+// maxEvents bounds the history kept in the job file.
+const maxEvents = 200
+
+// Note appends an event.
+func (j *Job) Note(now time.Time, stage, format string, args ...any) {
+	j.Events = append(j.Events, Event{At: now, Stage: stage, Message: fmt.Sprintf(format, args...)})
+	if len(j.Events) > maxEvents {
+		j.Events = j.Events[len(j.Events)-maxEvents:]
+	}
+}
+
+// Intent returns the intent with id, or nil.
+func (j *Job) Intent(id string) *Intent {
+	for i := range j.Intents {
+		if j.Intents[i].ID == id {
+			return &j.Intents[i]
+		}
+	}
+	return nil
+}
+
+// AddIntent records a pending intent (replacing a previous one with the same
+// ID that did not complete).
+func (j *Job) AddIntent(in Intent) *Intent {
+	in.State = IntentPending
+	if cur := j.Intent(in.ID); cur != nil {
+		*cur = in
+		return cur
+	}
+	j.Intents = append(j.Intents, in)
+	return &j.Intents[len(j.Intents)-1]
+}
+
+// Handled reports whether babysit already acted on key.
+func (j *Job) Handled(key string) bool {
+	if j.Babysit == nil {
+		return false
+	}
+	for _, h := range j.Babysit.Handled {
+		if h == key {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkHandled records key as handled.
+func (j *Job) MarkHandled(key string) {
+	if j.Babysit == nil {
+		j.Babysit = &BabysitState{}
+	}
+	if !j.Handled(key) {
+		j.Babysit.Handled = append(j.Babysit.Handled, key)
+	}
 }
 
 // JobID is "<repo>-<issue>", also the file name.
@@ -74,6 +238,14 @@ func (j Job) Validate() error {
 	}
 	if !validStage(j.Stage) {
 		return fmt.Errorf("job %s has unknown stage %q", j.ID, j.Stage)
+	}
+	if !statuses[j.Status] {
+		return fmt.Errorf("job %s has unknown status %q", j.ID, j.Status)
+	}
+	for _, in := range j.Intents {
+		if in.ID == "" || (in.State != IntentPending && in.State != IntentDone && in.State != IntentMismatch) {
+			return fmt.Errorf("job %s has an invalid intent %+v", j.ID, in)
+		}
 	}
 	return nil
 }
@@ -251,4 +423,21 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 		d.Close()
 	}
 	return nil
+}
+
+// HoldsClaim reports whether the job has a posted claim that is still live.
+func (j Job) HoldsClaim() bool {
+	return !j.Terminal() && j.Claim != nil && !j.Claim.PostedAt.IsZero()
+}
+
+// ActiveClaims counts the live claims among jobs for repo, excluding the job
+// with id skip.
+func ActiveClaims(jobs []Job, repo, skip string) int {
+	n := 0
+	for _, j := range jobs {
+		if j.Repo == repo && j.ID != skip && j.HoldsClaim() {
+			n++
+		}
+	}
+	return n
 }

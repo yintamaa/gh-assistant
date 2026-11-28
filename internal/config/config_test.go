@@ -142,3 +142,21 @@ func TestAddProfile(t *testing.T) {
 		t.Fatal("invalid profile written")
 	}
 }
+
+func TestGates(t *testing.T) {
+	l, err := Parse([]byte(`{"gates":{"claim":"auto"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.GateFor("claim") != GateAuto || l.GateFor("submit") != GateConfirm || l.GateFor("triage") != GateAuto {
+		t.Fatalf("gates claim=%s submit=%s", l.GateFor("claim"), l.GateFor("submit"))
+	}
+	for _, bad := range []string{`{"gates":{"deploy":"auto"}}`, `{"gates":{"claim":"maybe"}}`, `{"gates":{"review":"off"}}`, `{"watch":{"scanSeconds":-1}}`} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if l.Config.Watch.GraceSeconds != 60 || l.Config.Watch.BabysitSeconds != 3600 {
+		t.Fatalf("watch defaults %+v", l.Config.Watch)
+	}
+}

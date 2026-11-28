@@ -48,9 +48,51 @@ type Config struct {
 	Identity            Identity `json:"identity"`
 	Workdir             string   `json:"workdir,omitempty"`
 	Limits              Limits   `json:"limits"`
+	// Gates sets auto, confirm or off per stage (see GateFor).
+	Gates map[string]string `json:"gates,omitempty"`
+	Watch Watch             `json:"watch"`
 	// Repos lists bound profile IDs to work on; empty means all profiles.
 	Repos    []string                   `json:"repos"`
 	Profiles map[string]json.RawMessage `json:"profiles,omitempty"`
+}
+
+// Watch tunes `gh assistant watch`.
+type Watch struct {
+	// ScanSeconds is the interval between scans for new issues.
+	ScanSeconds int `json:"scanSeconds"`
+	// GraceSeconds is how old an issue must be before it is considered, so
+	// a claim or PR link posted right after creation is seen first.
+	GraceSeconds int `json:"graceSeconds"`
+	// BabysitSeconds is the interval between babysit passes over open jobs.
+	BabysitSeconds int `json:"babysitSeconds"`
+	// AutoRun starts a job for new eligible candidates (subject to gates and
+	// limits); otherwise watch only reports them.
+	AutoRun bool `json:"autoRun,omitempty"`
+}
+
+// Gate values.
+const (
+	GateAuto    = "auto"
+	GateConfirm = "confirm"
+	GateOff     = "off"
+)
+
+// DefaultGates: stages that speak for you on GitHub (claim, submit) need
+// confirmation until you set them to auto.
+var DefaultGates = map[string]string{
+	"triage": GateAuto, "claim": GateConfirm, "worktree": GateAuto, "implement": GateAuto,
+	"review": GateAuto, "submit": GateConfirm, "babysit": GateAuto, "done": GateAuto,
+}
+
+// GateFor returns the gate for a stage.
+func (l *Loaded) GateFor(stage string) string {
+	if g, ok := l.Config.Gates[stage]; ok {
+		return g
+	}
+	if g, ok := DefaultGates[stage]; ok {
+		return g
+	}
+	return GateAuto
 }
 
 // Loaded is a validated config with parsed pools and profiles.
@@ -90,6 +132,7 @@ func defaults() Config {
 	return Config{
 		Agents: map[string]string{},
 		Limits: Limits{ActiveClaimsPerRepo: 2, ReviewRounds: 6, ScanIssues: 100},
+		Watch:  Watch{ScanSeconds: 90, GraceSeconds: 60, BabysitSeconds: 3600},
 	}
 }
 
@@ -197,6 +240,18 @@ func Parse(data []byte) (*Loaded, error) {
 
 	if cfg.Limits.ActiveClaimsPerRepo < 0 || cfg.Limits.ReviewRounds < 0 || cfg.Limits.ScanIssues < 0 {
 		errs = append(errs, "limits must not be negative")
+	}
+	for stage, g := range cfg.Gates {
+		if _, ok := DefaultGates[stage]; !ok {
+			errs = append(errs, fmt.Sprintf("gates.%s: unknown stage", stage))
+		} else if g != GateAuto && g != GateConfirm && g != GateOff {
+			errs = append(errs, fmt.Sprintf("gates.%s: %q must be auto, confirm or off", stage, g))
+		} else if g == GateOff && (stage == "worktree" || stage == "implement" || stage == "review" || stage == "done") {
+			errs = append(errs, fmt.Sprintf("gates.%s: this stage cannot be turned off", stage))
+		}
+	}
+	if cfg.Watch.ScanSeconds < 0 || cfg.Watch.GraceSeconds < 0 || cfg.Watch.BabysitSeconds < 0 {
+		errs = append(errs, "watch intervals must not be negative")
 	}
 	if cfg.Limits.ScanIssues > 1000 {
 		errs = append(errs, "limits.scanIssues must be at most 1000")
