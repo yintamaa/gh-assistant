@@ -53,13 +53,13 @@ func TestEvaluateFilters(t *testing.T) {
 		{number: 104, eligible: true, score: 0},
 		{number: 105, excluded: "taken over by @third", score: -1},
 		{number: 106, excluded: "linked open PR #8", score: -1},
-		{number: 107, eligible: true, score: 0},
+		{number: 107, excluded: "linked merged PR #9", score: -1},
 		{number: 108, excluded: "assigned to dev", score: -1},
 		{number: 109, excluded: "RFC", score: -1},
 		{number: 110, excluded: "RFC", score: -1},
 		{number: 111, excluded: "waiting for reporter", score: -1},
 		{number: 112, excluded: "claimed by you", score: -1, notReason: "stale"},
-		{number: 113, eligible: true, score: 1, reason: "good first issue", note: "last 1 of 80"},
+		{number: 113, excluded: "claimed by @x", score: 1, reason: "good first issue", note: "last 1 of 80"},
 		{number: 114, eligible: true, score: 3, note: "outside upstream references it: someone/repo#1", notReason: "follow-up"},
 	}
 	for _, tt := range tests {
@@ -87,6 +87,36 @@ func TestEvaluateFilters(t *testing.T) {
 			}
 			if tt.notReason != "" && strings.Contains(all, tt.notReason) {
 				t.Fatalf("unexpected %q in %s", tt.notReason, all)
+			}
+		})
+	}
+}
+
+func TestClaimWordsAndGrace(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	p := testProfile()
+	tests := []struct {
+		name     string
+		comment  string
+		created  time.Time
+		excluded string
+	}{
+		{name: "i'll take this", comment: "I'll take this one", created: now.Add(-time.Hour), excluded: "claimed by @x"},
+		{name: "claiming", comment: "Claiming, PR soon.", created: now.Add(-time.Hour), excluded: "claimed by @x"},
+		{name: "taking over", comment: "taking over since it went quiet", created: now.Add(-time.Hour), excluded: "taken over by @x"},
+		{name: "unrelated comment", comment: "Same here on macOS.", created: now.Add(-time.Hour)},
+		{name: "grace period", comment: "", created: now.Add(-20 * time.Second), excluded: "grace period"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			is := ghx.Issue{Number: 1, Title: "bug", CreatedAt: tt.created}
+			if tt.comment != "" {
+				is.Comments = []ghx.Comment{{Author: "x", Body: tt.comment, CreatedAt: tt.created.Add(time.Second)}}
+			}
+			c := Evaluate("repo", p, is, Options{Now: now, Grace: time.Minute})
+			got := strings.Join(c.Excluded, " | ")
+			if tt.excluded == "" && got != "" || tt.excluded != "" && !strings.Contains(got, tt.excluded) {
+				t.Fatalf("excluded=%q want %q", got, tt.excluded)
 			}
 		})
 	}

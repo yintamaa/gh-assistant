@@ -42,10 +42,16 @@ type Options struct {
 	Now time.Time
 	// Self is our GitHub login; our own claims are reported as such.
 	Self string
+	// Grace excludes issues younger than this, so a claim or linked PR
+	// posted right after creation is seen before deciding.
+	Grace time.Duration
 }
 
 var (
-	claimRe   = regexp.MustCompile(`(?im)^\s*(claim|take over)\s*:`)
+	// claimRe is deliberately broad: any comment that talks about claiming
+	// or taking the issue counts, because a false "claimed" only skips an
+	// issue while a missed claim duplicates someone's work.
+	claimRe   = regexp.MustCompile(`(?i)\b(claim(?:ing|ed)?|take over|taking over|i'?ll take (?:this|it)|i'?m (?:working on|taking) (?:this|it))\b`)
 	abandonRe = regexp.MustCompile(`(?im)^\s*abandon\s*:`)
 	rfcTitle  = regexp.MustCompile(`(?i)^\s*(\[(rfc|design|discussion|proposal)\]|(rfc|design|proposal)\s*[:(\x{ff1a}])|\[rfc\]`)
 	// Chinese keywords are written as escapes so the source stays ASCII:
@@ -135,13 +141,19 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 	c.Maintainer = isMaintainer(is.AuthorAssociation, is.Author, p)
 
 	// Hard filters.
+	if opt.Grace > 0 && !is.CreatedAt.IsZero() && now.Sub(is.CreatedAt) < opt.Grace {
+		c.Excluded = append(c.Excluded, fmt.Sprintf("created %s ago; waiting out the %s grace period", now.Sub(is.CreatedAt).Round(time.Second), opt.Grace))
+	}
 	if claim, last := activeClaim(is.Comments); claim != nil {
-		verb := strings.ToLower(claimRe.FindStringSubmatch(claim.Body)[1])
+		verb := "claimed"
+		if v := strings.ToLower(claimRe.FindStringSubmatch(claim.Body)[1]); strings.HasPrefix(v, "tak") {
+			verb = "taken over"
+		}
 		who := "@" + claim.Author
 		if opt.Self != "" && strings.EqualFold(claim.Author, opt.Self) {
 			who = "you"
 		}
-		reason := fmt.Sprintf("%s by %s %s (last update %s)", map[string]string{"claim": "claimed", "take over": "taken over"}[verb], who, ago(now, claim.CreatedAt), ago(now, last))
+		reason := fmt.Sprintf("%s by %s %s (last update %s)", verb, who, ago(now, claim.CreatedAt), ago(now, last))
 		if h := p.Claim.StaleTakeoverHours; h > 0 && who != "you" && now.Sub(last) >= time.Duration(h)*time.Hour {
 			reason += fmt.Sprintf("; stale for %dh+, a Take over: may be allowed", h)
 		}
@@ -160,7 +172,7 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 		}
 	}
 	if len(merged) > 0 {
-		c.Notes = append(c.Notes, "merged PR "+strings.Join(merged, ", ")+" references it; check whether it is already fixed")
+		c.Excluded = append(c.Excluded, "linked merged PR "+strings.Join(merged, ", ")+" (probably fixed already)")
 	}
 	if len(open) > 0 {
 		c.Excluded = append(c.Excluded, "linked open PR "+strings.Join(open, ", "))
