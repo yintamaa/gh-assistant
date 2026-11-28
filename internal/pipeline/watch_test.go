@@ -9,6 +9,7 @@ import (
 
 	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
 func TestWatchWritesItsStatus(t *testing.T) {
@@ -139,5 +140,27 @@ func TestWatchOnceFailsWhenReloadFails(t *testing.T) {
 	st, _, _ := e.eng.Store.LoadWatch()
 	if len(st.Candidates) != 1 || len(st.Errors) != 1 {
 		t.Fatalf("last good config not used or error not logged once: %+v", st)
+	}
+}
+
+func TestWatchDropsScanResultsOfARepoUnwatchedMidScan(t *testing.T) {
+	e := newEnv(t, `, "watch": {"graceSeconds": 0, "autoRun": true}`)
+	// The profile now points at another upstream, as a reload between
+	// autoRun jobs could leave it.
+	moved := *e.cfg
+	moved.Profiles = map[string]profiles.Profile{}
+	for id, p := range e.cfg.Profiles {
+		p.Upstream = "example/other"
+		moved.Profiles[id] = p
+	}
+	newJob := func(context.Context, string, int) (*state.Job, error) {
+		e.eng.Cfg = &moved
+		return nil, errors.New("not now")
+	}
+	opt := WatchOptions{NewJob: newJob, status: &watchStatus{store: e.eng.Store}}
+	e.eng.scanOnce(context.Background(), &opt)
+	st, _, _ := e.eng.Store.LoadWatch()
+	if len(st.Candidates) != 0 {
+		t.Fatalf("published candidates of a repository scanned at an old upstream: %+v", st.Candidates)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -282,14 +283,24 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				}
 			}
 		}
+		// A babysit pass between autoRun jobs may reload the config. still
+		// reports whether it still watches this repository at the upstream
+		// that was scanned; if not, the rest of these candidates wait for a
+		// scan with the new config.
+		still := func() bool {
+			cur, ok := e.Cfg.Profiles[repo]
+			return ok && slices.Contains(e.Cfg.Config.Repos, repo) && strings.EqualFold(cur.Upstream, prof.Upstream)
+		}
 		for _, c := range cands {
+			if !still() {
+				break
+			}
 			if !c.Eligible() || c.Seen || have[state.JobID(repo, c.Number)] {
 				continue
 			}
 			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
-			// autoRun and repos are read from the current config, which a
-			// babysit pass between jobs may have reloaded.
-			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil && slices.Contains(e.Cfg.Config.Repos, repo) {
+			// autoRun is read from the current config.
+			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
 				job, err := opt.NewJob(ctx, repo, c.Number)
 				if err != nil {
 					// Not marked seen: the next scan retries it.
@@ -310,7 +321,7 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 			setAction(c.Number, "reported", "")
 			reported = append(reported, c)
 		}
-		if opt.status != nil {
+		if opt.status != nil && still() {
 			if len(record) > maxWatchCandidates {
 				record = record[:maxWatchCandidates]
 			}

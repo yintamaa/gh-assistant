@@ -323,16 +323,23 @@ func (a *app) watch(ctx context.Context, args []string) error {
 // whether the config in use was read from a file. A file that is gone, or
 // that is empty (an editor may be halfway through saving it), is an error
 // rather than a silent switch to the defaults, which bind no repositories.
+// The file is read once, so it cannot change between the checks and parsing.
 func reloadConfig(path string, existed bool) (*config.Loaded, error) {
-	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) == 0 {
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && existed:
+		return nil, fmt.Errorf("%s no longer exists", path)
+	case errors.Is(err, fs.ErrNotExist):
+		return config.Load(path)
+	case err != nil:
+		return nil, err
+	case len(bytes.TrimSpace(data)) == 0:
 		return nil, fmt.Errorf("%s is empty", path)
 	}
-	l, err := config.Load(path)
+	l, err := config.Parse(data)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if existed && !l.Exists {
-		return nil, fmt.Errorf("%s no longer exists", path)
-	}
+	l.Path, l.Exists = path, true
 	return l, nil
 }
