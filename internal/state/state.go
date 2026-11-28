@@ -437,17 +437,14 @@ func (j Job) HoldsClaim() bool {
 }
 
 // ReservesClaim reports whether the job counts against activeClaimsPerRepo:
-// a live claim, or a claim write whose outcome is not known yet.
-func (j Job) ReservesClaim() bool {
+// a live claim, or a claim write that has been attempted.
+func (j *Job) ReservesClaim() bool {
 	if j.HoldsClaim() {
 		return true
 	}
-	for _, in := range j.Intents {
-		if in.ID == "claim" && in.State == IntentPending {
-			return !j.Terminal()
-		}
-	}
-	return false
+	// A claim intent in any state counts: pending (outcome unknown) and done
+	// (posted, but Claim not saved yet) both mean the slot is taken.
+	return !j.Terminal() && j.Intent("claim") != nil
 }
 
 // RemoveIntent drops the intent with id.
@@ -466,7 +463,7 @@ func (j *Job) RemoveIntent(id string) {
 func ActiveClaims(jobs []Job, repo, skip string) int {
 	n := 0
 	for _, j := range jobs {
-		if j.Repo == repo && j.ID != skip && j.ReservesClaim() {
+		if j.Repo == repo && j.ID != skip && (&j).ReservesClaim() {
 			n++
 		}
 	}

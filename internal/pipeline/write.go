@@ -103,6 +103,9 @@ func (e *Engine) write(ctx context.Context, job *state.Job, op writeOp) (string,
 		job.Note(e.now(), job.Stage, "%s %s confirmed: %s", op.kind, op.target, receipt)
 		return receipt, e.save(job)
 	}
+	if e.Identity.Login == "" {
+		return "", block("the GitHub login is unknown (check `gh auth status`); writes cannot be read back safely")
+	}
 	if r, found, err := op.readback(ctx); err != nil {
 		return "", fmt.Errorf("read back %s before writing: %w", op.id, err)
 	} else if found {
@@ -158,7 +161,7 @@ func (e *Engine) findMarked(ctx context.Context, jc *jobCtx, id string, number i
 		return "", false, err
 	}
 	for _, c := range comments {
-		if strings.Contains(c.Body, mark) && (e.Identity.Login == "" || strings.EqualFold(c.User.Login, e.Identity.Login)) {
+		if strings.Contains(c.Body, mark) && e.Identity.Login != "" && strings.EqualFold(c.User.Login, e.Identity.Login) {
 			return c.URL, true, nil
 		}
 	}
@@ -208,6 +211,9 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 	if err != nil {
 		return err
 	}
+	if sha != job.ReviewedSHA {
+		return block("refusing to push %s: it is not the reviewed commit (%s)", short(sha), short(job.ReviewedSHA))
+	}
 	remoteSHA, err := jc.gh.RemoteBranchSHA(ctx, job.Worktree, prof.ForkRemote, job.Branch)
 	if err != nil {
 		return fmt.Errorf("read fork branch: %w", err)
@@ -226,6 +232,12 @@ func (e *Engine) push(ctx context.Context, jc *jobCtx) error {
 		if !jc.gh.IsAncestor(ctx, job.Worktree, remoteSHA, sha) {
 			if !prof.ForcePush {
 				return block("fork branch %s has commits that are not in the worktree (%s); refusing to force-push", job.Branch, short(remoteSHA))
+			}
+			// Only history this job pushed itself may be rewritten; anything
+			// else on the branch (a maintainer's commit, an old branch of the
+			// same name) stops the job.
+			if job.HeadSHA == "" || remoteSHA != job.HeadSHA {
+				return block("fork branch %s is at %s, which this job did not push; refusing to overwrite it", job.Branch, short(remoteSHA))
 			}
 			lease = remoteSHA
 		}

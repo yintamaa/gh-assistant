@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -441,20 +440,21 @@ func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
 		// Repository scripts are third-party code: run them without GitHub
 		// credentials.
 		cmd.Env = agents.SafeEnv(noauth)
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
+		log := filepath.Join(e.logDir(job), fmt.Sprintf("%s-verify-%d.log", e.now().Format("20060102T150405"), i+1))
+		tail := &tailBuffer{max: 8000}
+		var sink io.Writer = tail
+		if mkErr := os.MkdirAll(filepath.Dir(log), 0o700); mkErr == nil {
+			if f, ferr := os.OpenFile(log, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
+				fmt.Fprintf(f, "$ %s\n", cmdline)
+				defer f.Close()
+				sink = io.MultiWriter(f, tail)
+			}
+		}
+		cmd.Stdout, cmd.Stderr = sink, sink
 		err := cmd.Run()
 		cancel()
-		log := filepath.Join(e.logDir(job), fmt.Sprintf("%s-verify-%d.log", e.now().Format("20060102T150405"), i+1))
-		if mkErr := os.MkdirAll(filepath.Dir(log), 0o700); mkErr == nil {
-			_ = os.WriteFile(log, append([]byte("$ "+cmdline+"\n"), out.Bytes()...), 0o600)
-		}
 		if err != nil {
-			tail := out.String()
-			if len(tail) > 8000 {
-				tail = tail[len(tail)-8000:]
-			}
-			return "$ " + cmdline + "\n" + tail, fmt.Errorf("%q failed: %v (log %s)", cmdline, err, log)
+			return "$ " + cmdline + "\n" + tail.String(), fmt.Errorf("%q failed: %v (log %s)", cmdline, err, log)
 		}
 	}
 	return "", nil
@@ -526,6 +526,10 @@ func (e *Engine) runReview(ctx context.Context, jc *jobCtx, base string) ([]stat
 		if err != nil {
 			return nil, err
 		}
+		if len(diff) > prompts.MaxReviewDiff {
+			lastErr = fmt.Errorf("%s: the diff (%d bytes) is too large to review in a prompt", ex, len(diff))
+			continue
+		}
 		job2 := *job
 		job2.Executions = map[string]agents.Execution{"review": ex}
 		job2.Fallbacks = nil
@@ -589,16 +593,16 @@ func (e *Engine) updateBranch(ctx context.Context, jc *jobCtx) (resolved bool, e
 
 func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 	job, prof := jc.job, jc.prof
+	head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+	if err != nil {
+		return err
+	}
+	if head != job.ReviewedSHA {
+		job.Note(e.now(), "submit", "HEAD %s is not the reviewed commit %s; reviewing again", short(head), short(job.ReviewedSHA))
+		job.Stage = "review"
+		return nil
+	}
 	if job.PR == 0 {
-		head, err := jc.gh.HeadSHA(ctx, job.Worktree)
-		if err != nil {
-			return err
-		}
-		if job.ReviewedSHA != "" && head != job.ReviewedSHA {
-			job.Note(e.now(), "submit", "branch moved since the clean review (%s -> %s); reviewing again", short(job.ReviewedSHA), short(head))
-			job.Stage = "review"
-			return nil
-		}
 		resolved, err := e.updateBranch(ctx, jc)
 		if err != nil {
 			return err
@@ -674,7 +678,9 @@ func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
 	if err := jc.gh.AddRemote(ctx, job.Worktree, prof.ForkRemote, url); err != nil {
 		return err
 	}
-	return e.setForkOwner(jc)
+	// URL rewriting (insteadOf / pushInsteadOf) can still send pushes
+	// elsewhere: check the effective URLs of the new remote too.
+	return e.ensureForkRemote(ctx, jc)
 }
 
 var ownerFromURLRe = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/`)
@@ -776,6 +782,22 @@ func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
 	}
 	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
 }
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.buf) }
 
 // readInside reads root/rel after resolving symlinks, refusing anything that
 // resolves outside root, and reads at most max bytes.

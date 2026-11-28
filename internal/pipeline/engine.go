@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
@@ -120,6 +121,9 @@ func (e *Engine) jobContext(job *state.Job) (*jobCtx, error) {
 	if !ok {
 		return nil, fmt.Errorf("job %s: no profile %q in the config", job.ID, job.Repo)
 	}
+	if job.Upstream != "" && !strings.EqualFold(job.Upstream, prof.Upstream) {
+		return nil, fmt.Errorf("job %s was created for %s but profile %q now points at %s; restore the profile or abandon the job", job.ID, job.Upstream, job.Repo, prof.Upstream)
+	}
 	gh := ghx.NewGuardedClient(e.Runner, e.policy(prof, false)).WithIdentity(e.Identity.Name, e.Identity.Email)
 	jc := &jobCtx{job: job, prof: prof, gh: gh, checkout: prof.CheckoutDir(e.Cfg.Workdir())}
 	if e.AllowWrites {
@@ -172,7 +176,11 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		if err := e.maintainClaim(ctx, jc); err != nil {
 			return e.settle(job, stage, err)
 		}
-		switch e.Cfg.GateFor(stage) {
+		gate := e.Cfg.GateFor(stage)
+		if stage == "claim" && jc.prof.Claim.Mode == profiles.ClaimNone {
+			gate = config.GateAuto // nothing will be posted
+		}
+		switch gate {
 		case config.GateOff:
 			if skippable[stage] {
 				job.Note(e.now(), stage, "skipped (gate off)")
@@ -297,7 +305,16 @@ func (e *Engine) Abandon(ctx context.Context, job *state.Job, reason string) err
 	if err != nil {
 		return err
 	}
-	if job.HoldsClaim() && jc.prof.Claim.Mode != profiles.ClaimNone {
+	live := job.HoldsClaim()
+	if !live && job.Intent("claim") != nil {
+		// The claim may be on GitHub even though the job never recorded it.
+		_, found, err := e.findMarked(ctx, jc, "claim", job.Issue)
+		if err != nil {
+			return err
+		}
+		live = found
+	}
+	if live {
 		body := "Abandon: " + reason
 		if _, err := e.comment(ctx, jc, "abandon", job.Issue, body, false); err != nil {
 			return e.settle(job, job.Stage, err)

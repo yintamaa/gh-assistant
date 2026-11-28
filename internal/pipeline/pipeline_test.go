@@ -855,6 +855,84 @@ func TestPRTemplateOutsideWorktreeIsNotRead(t *testing.T) {
 	}
 }
 
+func TestPushGuards(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	jc, err := e.eng.jobContext(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.eng.ensureForkRemote(context.Background(), jc); err != nil {
+		t.Fatal(err)
+	}
+	// An unreviewed HEAD is never pushed.
+	reviewed := job.ReviewedSHA
+	job.ReviewedSHA = "0000000000000000000000000000000000000000"
+	if err := e.eng.push(context.Background(), jc); err == nil || !strings.Contains(err.Error(), "not the reviewed commit") {
+		t.Fatalf("err=%v", err)
+	}
+	job.ReviewedSHA = reviewed
+
+	// With forcePush, a fork branch at a commit this job did not push is not
+	// overwritten.
+	other := filepath.Join(e.root, "other")
+	gitRun(t, e.root, "clone", "-q", e.fork, other)
+	gitRun(t, other, "checkout", "-q", "-b", job.Branch)
+	if err := os.WriteFile(filepath.Join(other, "m.txt"), []byte("maintainer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, other, "add", "-A")
+	gitRun(t, other, "-c", "user.name=m", "-c", "user.email=m@example.com", "commit", "-q", "-m", "maintainer")
+	gitRun(t, other, "push", "-q", "origin", job.Branch)
+	jc.prof.ForcePush = true
+	if err := e.eng.push(context.Background(), jc); err == nil || !strings.Contains(err.Error(), "did not push") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestUnknownLoginBlocksWrites(t *testing.T) {
+	e := newEnv(t, "")
+	e.eng.Identity.Login = ""
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Status != state.StatusBlocked || !strings.Contains(job.Reason, "login is unknown") || len(e.readWorld().Comments) != 0 {
+		t.Fatalf("status=%s reason=%s", job.Status, job.Reason)
+	}
+}
+
+func TestProfileRepointedRefusesResume(t *testing.T) {
+	e := newEnv(t, "")
+	job := e.newJob()
+	job.Upstream = "example/other"
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.eng.Run(context.Background(), job); err == nil || !strings.Contains(err.Error(), "now points at") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestNoClaimProfileSkipsClaimGate(t *testing.T) {
+	e := newEnv(t, `, "gates": {"claim": "confirm", "submit": "confirm"}, "profiles": {"demo": {"upstream": "example/demo", "defaultBranch": "main", "claim": {"mode": "none"}, "verify": ["test -f fix.txt"]}}`)
+	job := e.newJob()
+	e.eng.Until = "worktree"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if job.Stage != "implement" || len(e.confirms) != 0 {
+		t.Fatalf("stage=%s confirms=%v reason=%s", job.Stage, e.confirms, job.Reason)
+	}
+}
+
 func TestWritesDisabledRefuses(t *testing.T) {
 	e := newEnv(t, "")
 	e.eng.AllowWrites = false

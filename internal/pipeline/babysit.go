@@ -41,17 +41,25 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	pushed := false
 	if st.Mergeable == "CONFLICTING" {
 		job.Note(e.now(), "babysit", "conflicts with %s: merging it", jc.prof.DefaultBranch)
+		before, err := jc.gh.HeadSHA(ctx, job.Worktree)
+		if err != nil {
+			return err
+		}
 		resolved, err := e.updateBranch(ctx, jc)
 		if err != nil {
 			return err
 		}
-		if resolved {
-			if err := e.reviewChange(ctx, jc, "conflict resolution"); err != nil {
+		if !resolved && before == job.ReviewedSHA {
+			// A clean merge of the base into the reviewed commit.
+			if job.ReviewedSHA, err = jc.gh.HeadSHA(ctx, job.Worktree); err != nil {
 				return err
 			}
 		}
 		if out, err := e.verify(ctx, jc); err != nil {
 			return block("verify fails after merging %s: %v\n%s", jc.prof.DefaultBranch, err, out)
+		}
+		if err := e.ensureReviewed(ctx, jc, "conflict resolution"); err != nil {
+			return err
 		}
 		if err := e.push(ctx, jc); err != nil {
 			return err
@@ -73,8 +81,22 @@ func (e *Engine) babysit(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
-// reviewChange has an agent change made during babysit reviewed before it
-// is pushed; real findings stop the job for a human instead of looping.
+// ensureReviewed reviews HEAD unless it is already the reviewed commit; an
+// agent change made during babysit is never pushed unreviewed, including
+// after a run that stopped at a failed review.
+func (e *Engine) ensureReviewed(ctx context.Context, jc *jobCtx, what string) error {
+	head, err := jc.gh.HeadSHA(ctx, jc.job.Worktree)
+	if err != nil {
+		return err
+	}
+	if head == jc.job.ReviewedSHA {
+		return nil
+	}
+	return e.reviewChange(ctx, jc, what)
+}
+
+// reviewChange reviews the current change; real findings stop the job for a
+// human instead of looping.
 func (e *Engine) reviewChange(ctx context.Context, jc *jobCtx, what string) error {
 	findings, err := e.runReview(ctx, jc, "origin/"+jc.prof.DefaultBranch)
 	if err != nil {
@@ -170,7 +192,7 @@ func (e *Engine) checks(ctx context.Context, jc *jobCtx, head string) error {
 		} else if after == before {
 			return block("the implement agent made no change for the failing check %s", r.Name)
 		}
-		if err := e.reviewChange(ctx, jc, "fix for "+r.Name); err != nil {
+		if err := e.ensureReviewed(ctx, jc, "fix for "+r.Name); err != nil {
 			return err
 		}
 		if err := e.push(ctx, jc); err != nil {
@@ -271,7 +293,7 @@ func (e *Engine) comments(ctx context.Context, jc *jobCtx) error {
 		} else if after == before {
 			return block("review comments asked for a fix but the implement agent made no change")
 		}
-		if err := e.reviewChange(ctx, jc, "fix for review comments"); err != nil {
+		if err := e.ensureReviewed(ctx, jc, "fix for review comments"); err != nil {
 			return err
 		}
 		if err := e.push(ctx, jc); err != nil {

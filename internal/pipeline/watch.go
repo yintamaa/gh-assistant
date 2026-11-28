@@ -71,7 +71,11 @@ func (e *Engine) scanOnce(ctx context.Context, opt WatchOptions) {
 			e.printf("watch: scan %s: %v", repo, err)
 			continue
 		}
-		seen, _ := e.Store.LoadSeen(repo)
+		seen, err := e.Store.LoadSeen(repo)
+		if err != nil {
+			e.printf("watch: %s: %v; skipping this repository", repo, err)
+			continue
+		}
 		cands := scan.Run(repo, prof, issues, seen, scan.Options{Now: e.now(), Self: e.Identity.Login, Grace: grace})
 		var reported []scan.Candidate
 		for _, c := range cands {
@@ -117,6 +121,10 @@ func (e *Engine) babysitOnce(ctx context.Context) {
 		var err error
 		switch {
 		case job.Stage == "babysit" || job.Stage == "done":
+			err = e.Run(ctx, job)
+		case e.Cfg.Config.Watch.AutoRun:
+			// Resume jobs that stopped on a transient error, a claim limit or
+			// a gate; confirm gates and blocked jobs still need a person.
 			err = e.Run(ctx, job)
 		case job.HoldsClaim():
 			err = e.Maintain(ctx, job)
