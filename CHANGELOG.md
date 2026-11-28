@@ -31,7 +31,12 @@ All notable changes to this project are documented here. The format follows
 - Scan: any comment mentioning claiming or taking the issue counts as a claim; merged linked PRs and closing
   references exclude an issue; new issues wait out `watch.graceSeconds`.
 - Agents and verify commands run without GitHub credentials (no tokens, logged-out gh, no ssh agent or git
-  credential helper); Claude Code is not given Bash. Each job is guarded by a cross-process lock.
+  credential helper); Claude Code is not given Bash and does not load the repository's `.claude` settings or MCP
+  servers. Agent answers are validated against the task schema. Each job, and claiming within a repository, is
+  guarded by a cross-process lock.
+- Safety checks before acting: the checkout's `origin` must be the upstream, every push URL of the fork remote must
+  be the configured fork, an existing worktree must be this job's, and the branch is reviewed again if it moved after
+  a clean review. Commit identity is passed per command; no git config is written.
 - The `gh`/`git` allowlist gains exactly the write commands the pipeline uses; force-pushing needs
   `profile.forcePush` and is limited to `--force-with-lease` on the job's branch; protected branches, deletions and
   other remotes are refused.

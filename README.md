@@ -90,9 +90,9 @@ gh assistant status                              # jobs on disk
 |---|---|---|
 | triage | Re-checks the scan filters, clones or fetches the checkout, and asks the triage agent, working in a throwaway snapshot of `origin/<default>`, for `fit`, `reason`, `location`, `size`, `plan`, `eta`. Not a fit: the job is discarded with the reason. | auto |
 | claim | Re-checks for other claims and linked PRs right before posting and honours `activeClaimsPerRepo`; posts the profile's claim template. The claim is renewed every `renewHours` until the PR is open. | **confirm** |
-| worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch, with your repo-local identity. | auto |
+| worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch (the checkout's `origin` must be the upstream). Every commit the pipeline makes carries your identity as `-c user.name/user.email`; no git config is written. | auto |
 | implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
-| review | A different agent reviews (`codex review --base <default>` for codex reviewers). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. | auto |
+| review | A different agent reviews (`codex review --base <default>` for codex reviewers). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. If the branch moves after a clean review (an agent resolved conflicts, or you committed), it is reviewed again before submit; changes babysit makes are reviewed before they are pushed. | auto |
 | submit | Merges the latest default branch (rebases only if the profile says so), re-runs verify, pushes to your fork, opens the PR from the template with `Fixes #N`, asks maintainers for labels you cannot add. | **confirm** |
 | babysit | See `babysit` above. Redesign, split or close requests stop the job for you. | auto |
 | done | Removes the worktree and records the outcome. | auto |
@@ -157,7 +157,8 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   `--body-file`), and `git push <fork> <sha>:refs/heads/<branch>`. Force-pushing needs `profile.forcePush` and is
   limited to `--force-with-lease` on the job's own branch; pushes to the default branch, to any other remote,
   deletions, `gh repo fork`/`delete`, `gh pr merge` and every other write are refused. Local git operations are
-  limited to clone, worktree, commit, merge and the repo-local identity.
+  limited to clone, worktree, commit, merge and adding the fork remote; no git config is written. Every push URL of
+  the fork remote must be the configured fork, and the checkout's `origin` must be the upstream.
 - **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
   `run --dry-run`) never get a writing client.
 - **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside
@@ -167,7 +168,8 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
 - **Agents and repository scripts run without your GitHub credentials.** `codex exec` runs with
   `--sandbox workspace-write` in the worktree for implement and `read-only` for the other roles; `claude -p` gets
   Read/Glob/Grep, plus Edit/Write for implement, never Bash, with `--permission-mode dontAsk` and no session
-  persistence. Agents and verify commands get an environment without `GH_TOKEN`/`GITHUB_TOKEN`, with an empty
+  persistence; `--tools` limits which tools exist, and the repository's own `.claude` settings and MCP servers are not
+  loaded. Agents and verify commands get an environment without `GH_TOKEN`/`GITHUB_TOKEN`, with an empty
   `GH_CONFIG_DIR` (gh is logged out), no ssh agent, no git credential helper and `core.sshCommand=false`, so they
   cannot push or comment behind the pipeline's back. This is not a full sandbox: verify commands run the
   repository's own test scripts with your user's file access, as when you run them by hand.

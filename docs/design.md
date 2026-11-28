@@ -91,16 +91,21 @@ Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is sa
 3. **claim**: right before posting, read the issue again (no new claim, no linked PR) and check
    `activeClaimsPerRepo` against jobs that hold a live claim; then post the profile's claim template. Renew every
    `renewHours` until the PR is open (`run`, `babysit` and `watch` all check); `gh assistant abandon` posts `Abandon:`.
-4. **worktree**: `<checkout>-<issue>` on `fix/<issue>-<slug>` from `origin/<default>`, with the repo-local identity
-   from the config or derived from `git config` / `gh api user`. An existing directory is taken over only if it is a
-   worktree of the checkout, on the job's branch, without uncommitted changes.
+4. **worktree**: `<checkout>-<issue>` on `fix/<issue>-<slug>` from `origin/<default>` (the checkout's `origin` must
+   be the upstream). The identity from the config, or derived from `git config` / `gh api user`, is passed as
+   `-c user.name=… -c user.email=…` on every commit, merge and rebase the pipeline makes; no git config is written,
+   since a linked worktree shares its config with the user's checkout. An existing directory is taken over only if
+   it is a worktree of the checkout, on the job's branch, without uncommitted changes, and that is checked again
+   whenever a later stage resumes.
 5. **implement** (agent, writes limited to the worktree): a failing test first, then the fix; then the pipeline runs
    the profile's verify commands (from the user's config only) and commits with the agent's message. A verify
    failure goes back to the agent once with the log; after that the job blocks.
 6. **review** (a different agent; agents that differ from the one that actually implemented are tried first):
    `codex review --base origin/<default>` for codex reviewers, a structured review prompt for others. Review output
    with neither findings nor an explicit "no issues" verdict counts as a failed review, not a clean one. P0–P2
-   findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human.
+   findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human. The reviewed
+   commit is recorded: if the branch moves before submit (an agent resolved merge conflicts, or the user committed),
+   it is reviewed again, and agent changes made during babysit are reviewed before they are pushed.
 7. **submit**: merge the latest `origin/<default>` (rebase only when the profile says so and allows force-pushing),
    resolve conflicts with the implement agent, re-run verify, push to the fork, open the PR (reply agent fills the
    template; the body always contains `Fixes #N`); if labels are needed but `canAdd` is false, post one comment asking
@@ -156,7 +161,9 @@ data always goes to a human.
    (`gh repo fork`/`delete`, `gh pr merge`, `git reset`, `branch -D`, REST writes, GraphQL mutations) is refused.
 4. **No credentials for agents and scripts.** Agent CLIs and verify commands run with an environment that drops
    `GH_TOKEN`/`GITHUB_TOKEN`, points `GH_CONFIG_DIR` at an empty directory, removes the ssh agent and git credential
-   helpers and sets `core.sshCommand=false`; Claude Code is never given Bash. This keeps them from writing to GitHub
+   helpers and sets `core.sshCommand=false`; Claude Code is never given Bash (`--tools` limits the tools that exist)
+   and does not load the repository's `.claude` settings or MCP servers. Agent answers are validated against the
+   task's JSON Schema; an invalid answer moves to the next agent in the pool. This keeps them from writing to GitHub
    around the ledger; it is not a full sandbox for the repository's own test scripts.
 5. **One process per job.** Every entry point takes an exclusive per-job lock (`flock`) and reloads the job file under
    it before acting.
