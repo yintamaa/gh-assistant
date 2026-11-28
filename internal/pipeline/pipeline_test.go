@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/state"
+	"github.com/yintamaa/gh-assistant/internal/testfake"
 )
 
 type env struct {
@@ -43,25 +43,8 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 func newEnv(t *testing.T, extraConfig string) *env {
 	t.Helper()
 	root := t.TempDir()
-	e := &env{t: t, root: root, bin: filepath.Join(root, "bin"), work: filepath.Join(root, "work")}
-	if err := os.MkdirAll(e.bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"gh", "codex", "claude"} {
-		script := "#!/bin/sh\nGHA_FAKE=" + name + " exec '" + exe + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(e.bin, name), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", e.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GHA_WORLD", filepath.Join(root, "world.json"))
-	t.Setenv("GHA_AGENTS", filepath.Join(root, "agents.json"))
+	e := &env{t: t, root: root, work: filepath.Join(root, "work")}
+	e.bin = testfake.Install(t, root)
 
 	seed := filepath.Join(root, "seed")
 	if err := os.MkdirAll(seed, 0o755); err != nil {
@@ -123,24 +106,9 @@ func (e *env) newJob() *state.Job {
 	return job
 }
 
-func (e *env) writeWorld(w world) {
-	data, _ := json.Marshal(w)
-	if err := os.WriteFile(os.Getenv("GHA_WORLD"), data, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
-}
+func (e *env) writeWorld(w world) { testfake.WriteWorld(e.t, w) }
 
-func (e *env) readWorld() world {
-	var w world
-	data, err := os.ReadFile(os.Getenv("GHA_WORLD"))
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &w); err != nil {
-		e.t.Fatal(err)
-	}
-	return w
-}
+func (e *env) readWorld() world { return testfake.ReadWorld(e.t) }
 
 func (e *env) updateWorld(fn func(*world)) {
 	w := e.readWorld()
@@ -148,19 +116,9 @@ func (e *env) updateWorld(fn func(*world)) {
 	e.writeWorld(w)
 }
 
-func (e *env) writeAgents(a agentWorld) {
-	data, _ := json.Marshal(a)
-	if err := os.WriteFile(os.Getenv("GHA_AGENTS"), data, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
-}
+func (e *env) writeAgents(a agentWorld) { testfake.WriteAgents(e.t, a) }
 
-func (e *env) readAgents() agentWorld {
-	var a agentWorld
-	data, _ := os.ReadFile(os.Getenv("GHA_AGENTS"))
-	_ = json.Unmarshal(data, &a)
-	return a
-}
+func (e *env) readAgents() agentWorld { return testfake.ReadAgents() }
 
 func (e *env) reload(job *state.Job) *state.Job {
 	got, err := e.eng.Store.Load(job.ID)
