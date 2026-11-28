@@ -72,6 +72,16 @@ func TestParse(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "scan filters default and merge",
+			json: `{"upstream":"example/demo","scan":{"paths":["src/"],"skipScopes":["web"],"batchSize":0}}`,
+			check: func(t *testing.T, p Profile) {
+				s := p.Scan
+				if len(s.Paths) != 1 || len(s.SkipScopes) != 1 || s.MaxAgeHours != DefaultMaxAgeHours || s.BatchSize != 0 || s.BatchMinutes != DefaultBatchMinutes {
+					t.Fatalf("%+v", s)
+				}
+			},
+		},
 		{name: "upstream required", json: `{"defaultBranch":"main"}`, wantErr: "upstream is required"},
 		{name: "unknown field rejected", json: `{"upstream":"example/demo","verfy":["x"]}`, wantErr: "unknown field"},
 		{name: "mismatched id rejected", json: `{"upstream":"example/demo","id":"other"}`, wantErr: "does not match"},
@@ -112,6 +122,12 @@ func TestValidate(t *testing.T) {
 		{name: "fork remote origin", mutate: func(p *Profile) { p.ForkRemote = "origin" }, wantErr: "forkRemote"},
 		{name: "template outside repo", mutate: func(p *Profile) { p.PRTemplate = "../x.md" }, wantErr: "prTemplate"},
 		{name: "language", mutate: func(p *Profile) { p.Language = "fr" }, wantErr: "language"},
+		{name: "negative max age", mutate: func(p *Profile) { p.Scan.MaxAgeHours = -1 }, wantErr: "must not be negative"},
+		{name: "batch of one", mutate: func(p *Profile) { p.Scan.BatchSize = 1 }, wantErr: "at least 2"},
+		{name: "batch without window", mutate: func(p *Profile) { p.Scan.BatchMinutes = 0 }, wantErr: "batchMinutes"},
+		{name: "batch off without window", mutate: func(p *Profile) { p.Scan.BatchSize, p.Scan.BatchMinutes = 0, 0 }},
+		{name: "scope with separator", mutate: func(p *Profile) { p.Scan.SkipScopes = []string{"web/ui"} }, wantErr: "skipScopes"},
+		{name: "empty scope", mutate: func(p *Profile) { p.Scan.SkipScopes = []string{" "} }, wantErr: "skipScopes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

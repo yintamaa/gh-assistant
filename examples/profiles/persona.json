@@ -18,7 +18,8 @@
   ],
   "scan": {
     "paths": ["server/internal/"],
-    "keywords": ["node", "hub", "assistant", "launcher", "codex", "claude"]
+    "keywords": ["node", "hub", "assistant", "launcher", "codex", "claude"],
+    "skipScopes": ["web", "ui", "ux", "apple", "ios", "android", "push", "chat", "inbox", "desktop", "mobile", "counts"]
   },
   "labels": { "needs": ["core-change"], "canAdd": false }
 }
