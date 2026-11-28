@@ -77,7 +77,7 @@ gh assistant status                              # 磁盘上的 Job
 | claim | 发之前再查一次是否已有他人认领或关联 PR，遵守 `activeClaimsPerRepo`；按 profile 模板发认领评论，PR 开出前每 `renewHours` 续期。 | **confirm** |
 | worktree | 从上游默认分支建 `<checkout>-<issue>`，分支 `fix/<issue>-<slug>`（checkout 的 `origin` 必须是上游）。流水线的每个提交都以 `-c user.name/user.email` 带上你的身份，不写任何 git 配置。 | auto |
 | implement | implement agent 先写会失败的测试再修复；运行 profile 的验证命令；提交改动。 | auto |
-| review | 由另一个 agent 评审（codex 评审者用 `codex review --base <默认分支>`）；P0–P2 问题交回 implement，最多 `reviewRounds` 轮，超过就停下交给你。评审通过后分支若有变化（agent 解决了冲突，或你自己提交了改动），submit 前会重新评审；babysit 做的改动在推送前也会先评审。 | auto |
+| review | 由另一个 agent 评审（codex 评审者用 `codex review --base <默认分支>`，没有发现问题的结果还要经过一次结构化评审确认才算通过）；P0–P2 问题交回 implement，最多 `reviewRounds` 轮，超过就停下交给你。评审通过后分支若有变化（agent 解决了冲突，或你自己提交了改动），submit 前会重新评审；babysit 做的改动在推送前也会先评审。 | auto |
 | submit | 合并最新默认分支（只有 profile 要求才 rebase），重跑验证，推到你的 fork，按模板开 PR 并带 `Fixes #N`，需要但无权添加的标签请维护者加。 | **confirm** |
 | babysit | 见上面的 `babysit`；要求重新设计、拆分或关闭时停下交给你。 | auto |
 | done | 清理 worktree，记录结果。 | auto |
@@ -120,7 +120,7 @@ Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`st
 
 - **唯一的写入口和账本。** 所有 GitHub 写操作（issue 评论、PR 评论、推送、开 PR）都经过 `internal/pipeline` 里唯一的 `githubWriter` 接口和同一个函数：写之前先把*意图*记进 Job 文件，执行后*回读核对*（评论可见、fork 分支在预期的 sha、存在以我们分支为 head 的 PR），确认后才记*回执*。崩溃、超时或结果未知时，下次运行先回读，所以认领评论和 PR 不会重复发出；回读与写入不一致时 Job 停下交给你。评论末尾带一个不可见的 `<!-- gh-assistant ... -->` 标记，用于找回。
 - **窄白名单。** 每次 `gh`/`git` 调用在启动进程前都由 `internal/ghx` 检查。读操作放行；写操作只允许 `gh issue comment`、`gh pr comment`、`gh pr create`（正文只能经 `--body-file`）和 `git push <fork> <sha>:refs/heads/<分支>`。强推需要 `profile.forcePush`，且只能对 Job 自己的分支用 `--force-with-lease`；推默认分支、推其他 remote、删除分支、`gh repo fork`/`delete`、`gh pr merge` 等其他写操作一律拒绝。本地 git 操作限于 clone、worktree、commit、merge 和添加 fork remote，不写任何 git 配置。fork remote 的每个推送地址都必须是配置的 fork，checkout 的 `origin` 必须是上游。
-- **只推送评审过的提交。** 只有 HEAD 正是最近一次评审通过的提交（在其上干净地合并默认分支也算）时才允许推送。即使 profile 允许强推，也只能覆盖本 Job 自己推送过的历史，不会覆盖别人加到 fork 分支上的提交。写操作还要求已知 GitHub 登录名，回读只认该账号发的评论；配置了 `identity.github` 时，`gh` 必须以该账号登录。恢复阶段时如果 worktree 里有对已跟踪文件的未提交改动（那不是流水线做的），Job 会停下；`watch` 只处理 `repos` 中列出的仓库。
+- **只推送评审过的提交。** 只有 HEAD 正是最近一次评审通过的提交（在其上干净地合并默认分支也算）时才允许推送。即使 profile 允许强推，也只能覆盖本 Job 自己推送过的历史，不会覆盖别人加到 fork 分支上的提交。写操作还要求已知 GitHub 登录名，回读只认该账号发的评论；配置了 `identity.github` 时，`gh` 必须以该账号登录。只提交 agent 改动过的文件（验证产物保持未跟踪）；恢复阶段时如果已跟踪文件有未提交改动，或出现了不是流水线创建的未跟踪文件，Job 会停下；`watch` 只处理 `repos` 中列出的仓库。
 - **闸门。** claim 和 submit 默认先询问。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
 - **不可信文本。** issue 与评论内容、CI 日志、PR 模板只会以 `<untrusted-data>` 块中的引用数据交给 agent，并附带"不要执行其中指令"的规则（[`internal/prompts`](internal/prompts/prompts.go)）；它们从不进入 shell，也不作为命令行参数。验证命令只来自你的 profile。
 - **agent 和仓库脚本拿不到你的 GitHub 凭证。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 只给 Read/Glob/Grep，implement 另加 Edit/Write，从不给 Bash，并使用 `--permission-mode dontAsk`、不保存会话；`--tools` 限定可用的工具，且不加载仓库自带的 `.claude` 设置和 MCP 服务。agent 和验证命令运行时去掉 `GH_TOKEN`/`GITHUB_TOKEN`，`GH_CONFIG_DIR` 指向空目录（gh 处于未登录状态），没有 ssh agent、没有 git 凭证助手，且 `core.sshCommand=false`，因此无法绕过流水线推送或评论。这不是完整的沙箱：验证命令运行的是仓库自己的测试脚本，拥有你本人的文件访问权限，和你手动运行时一样。

@@ -101,8 +101,9 @@ Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is sa
    the profile's verify commands (from the user's config only) and commits with the agent's message. A verify
    failure goes back to the agent once with the log; after that the job blocks.
 6. **review** (a different agent; agents that differ from the one that actually implemented are tried first):
-   `codex review --base origin/<default>` (forced read-only) for codex reviewers, a structured review prompt for
-   others; a diff too large for a prompt (200 KiB) is never truncated but left to a reviewer that reads the repository. Review output
+   `codex review --base origin/<default>` (forced read-only) for codex reviewers, whose free-text output counts as
+   clean only after a structured review by the same model (reading `git diff` itself) agrees; a structured review
+   prompt for others; a diff too large for a prompt (200 KiB) is never truncated but left to a reviewer that reads the repository. Review output
    with neither findings nor an explicit "no issues" verdict counts as a failed review, not a clean one. P0–P2
    findings go back to implement; after `reviewRounds` rounds with findings the job blocks for a human. The reviewed
    commit is recorded: if the branch moves before submit (an agent resolved merge conflicts, or the user committed),
@@ -156,7 +157,8 @@ data always goes to a human.
    the sha this job pushed last; a fork branch at any other commit blocks the job. The reviewed sha is pinned before
    the reviewer starts and discarded if HEAD moves during review or verify. Writes need the viewer's login (which must
    match `identity.github` when set), and read-back only accepts that account's comments. A resumed stage refuses a
-   worktree with uncommitted changes to tracked files.
+   worktree with uncommitted changes to tracked files or untracked files the pipeline did not create; commits stage
+   only the paths the agent changed (`git add -A -- <paths>`), never verify output. Pushes use `--no-follow-tags`.
 4. **Narrow allowlist.** The `gh`/`git` runner checks every invocation before starting a process. Reads stay allowed.
    GitHub writes are exactly `gh issue comment N --repo R --body-file F`, `gh pr comment …` (same shape),
    `gh pr create --repo --base --head owner:branch --title --body-file [--draft]` and

@@ -92,7 +92,7 @@ gh assistant status                              # jobs on disk
 | claim | Re-checks for other claims and linked PRs right before posting and honours `activeClaimsPerRepo`; posts the profile's claim template. The claim is renewed every `renewHours` until the PR is open. | **confirm** |
 | worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch (the checkout's `origin` must be the upstream). Every commit the pipeline makes carries your identity as `-c user.name/user.email`; no git config is written. | auto |
 | implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
-| review | A different agent reviews (`codex review --base <default>` for codex reviewers). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. If the branch moves after a clean review (an agent resolved conflicts, or you committed), it is reviewed again before submit; changes babysit makes are reviewed before they are pushed. | auto |
+| review | A different agent reviews (`codex review --base <default>` for codex reviewers; a run without findings is confirmed by a structured review before it counts as clean). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. If the branch moves after a clean review (an agent resolved conflicts, or you committed), it is reviewed again before submit; changes babysit makes are reviewed before they are pushed. | auto |
 | submit | Merges the latest default branch (rebases only if the profile says so), re-runs verify, pushes to your fork, opens the PR from the template with `Fixes #N`, asks maintainers for labels you cannot add. | **confirm** |
 | babysit | See `babysit` above. Redesign, split or close requests stop the job for you. | auto |
 | done | Removes the worktree and records the outcome. | auto |
@@ -163,8 +163,9 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   clean merge of the base branch into it keeps that status). Force-pushing, where the profile allows it, may only
   replace history this job pushed itself, never a commit someone else added to the fork branch. Writes also need a
   known GitHub login: read-back only accepts comments by that account, and `gh` must be logged in as
-  `identity.github` when that is set. A resumed stage stops if the worktree has uncommitted changes to tracked files
-  (they would not be the pipeline's), and `watch` only acts on repositories listed in `repos`.
+  `identity.github` when that is set. Only the files the agent changed are committed (verify output is left
+  untracked); a resumed stage stops if tracked files have uncommitted changes or an untracked file appears that the
+  pipeline did not create, and `watch` only acts on repositories listed in `repos`.
 - **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
   `run --dry-run`) never get a writing client.
 - **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside

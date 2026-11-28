@@ -38,7 +38,8 @@ All notable changes to this project are documented here. The format follows
   be the configured fork, an existing worktree must be this job's, and the branch is reviewed again if it moved after
   a clean review. Commit identity is passed per command; no git config is written.
 - Only the reviewed commit is ever pushed; force-pushing (where allowed) only replaces history the job pushed
-  itself; writes require the GitHub login gh is actually using.
+  itself; writes require the GitHub login gh is actually using. Commits stage only the agent's changes, never verify
+  output; pushes never carry tags.
 - The `gh`/`git` allowlist gains exactly the write commands the pipeline uses; force-pushing needs
   `profile.forcePush` and is limited to `--force-with-lease` on the job's branch; protected branches, deletions and
   other remotes are refused.
