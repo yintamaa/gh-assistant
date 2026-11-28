@@ -16,4 +16,5 @@ jobs:
           go-version-file: go.mod
       - uses: cli/gh-extension-precompile@v2
         with:
+          go_version_file: go.mod
           build_script_override: "script/build.sh"
