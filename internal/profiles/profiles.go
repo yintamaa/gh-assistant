@@ -31,11 +31,31 @@ type Claim struct {
 	StaleTakeoverHours int    `json:"staleTakeoverHours"`
 }
 
-// Scan holds scoring hints.
+// Scan holds scoring hints and candidate filters.
 type Scan struct {
 	Paths    []string `json:"paths"`
 	Keywords []string `json:"keywords"`
+	// MaxAgeHours: watch only reports issues created within this many hours
+	// as new candidates, so older issues sliding into the listing window are
+	// not mistaken for new ones. 0 disables the limit.
+	MaxAgeHours int `json:"maxAgeHours"`
+	// SkipScopes excludes issues titled like a Conventional Commit,
+	// "type(scope): ...", when any scope segment (split on "," and "/") is
+	// listed, case-insensitively. Use it for areas you do not work on.
+	SkipScopes []string `json:"skipScopes,omitempty"`
+	// BatchSize and BatchMinutes exclude batches: BatchSize or more issues
+	// by one author, each opened within BatchMinutes of the previous one,
+	// are usually planned work. BatchSize 0 disables the filter.
+	BatchSize    int `json:"batchSize"`
+	BatchMinutes int `json:"batchMinutes"`
 }
+
+// Scan defaults.
+const (
+	DefaultMaxAgeHours  = 6
+	DefaultBatchSize    = 3
+	DefaultBatchMinutes = 15
+)
 
 // Labels describes label requirements and permissions.
 type Labels struct {
@@ -85,6 +105,7 @@ func Defaults(id, upstream string) Profile {
 		ForcePush:     false,
 		Language:      "en",
 		Commit:        "conventional",
+		Scan:          Scan{MaxAgeHours: DefaultMaxAgeHours, BatchSize: DefaultBatchSize, BatchMinutes: DefaultBatchMinutes},
 	}
 }
 
@@ -183,6 +204,20 @@ func (p Profile) Validate() error {
 	}
 	if p.Claim.RenewHours > 0 && p.Claim.StaleTakeoverHours > 0 && p.Claim.RenewHours >= p.Claim.StaleTakeoverHours {
 		errs = append(errs, "claim.renewHours must be below staleTakeoverHours, or the claim can go stale before renewal")
+	}
+	if p.Scan.MaxAgeHours < 0 || p.Scan.BatchSize < 0 || p.Scan.BatchMinutes < 0 {
+		errs = append(errs, "scan.maxAgeHours, scan.batchSize and scan.batchMinutes must not be negative")
+	}
+	if p.Scan.BatchSize == 1 {
+		errs = append(errs, "scan.batchSize must be 0 (off) or at least 2")
+	}
+	if p.Scan.BatchSize > 0 && p.Scan.BatchMinutes == 0 {
+		errs = append(errs, "scan.batchMinutes must be positive when scan.batchSize is set")
+	}
+	for _, s := range p.Scan.SkipScopes {
+		if strings.TrimSpace(s) == "" || strings.ContainsAny(s, ",/()") {
+			errs = append(errs, fmt.Sprintf("scan.skipScopes: %q must be one non-empty scope segment", s))
+		}
 	}
 	switch p.Update {
 	case "merge":

@@ -307,7 +307,27 @@ func (a *app) watch(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.stdout, "watching %s (scan every %ds, babysit every %ds; Ctrl-C to stop)\n",
 		strings.Join(cfg.Config.Repos, ", "), cfg.Config.Watch.ScanSeconds, cfg.Config.Watch.BabysitSeconds)
-	return eng.Watch(ctx, pipeline.WatchOptions{Once: *once, NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {
-		return a.newJob(ctx, cfg, plan.Target{Repo: repo, Issue: issue})
-	}})
+	path := a.configFile()
+	return eng.Watch(ctx, pipeline.WatchOptions{
+		Once: *once,
+		// eng.Cfg is the config of the current pass (watch reloads it).
+		NewJob: func(ctx context.Context, repo string, issue int) (*state.Job, error) {
+			return a.newJob(ctx, eng.Cfg, plan.Target{Repo: repo, Issue: issue})
+		},
+		Reload: func() (*config.Loaded, error) { return reloadConfig(path, cfg.Exists) },
+	})
+}
+
+// reloadConfig re-reads the config for a running watch. A config file that
+// existed at start and is gone now is an error rather than a silent switch to
+// the defaults, which bind no repositories.
+func reloadConfig(path string, existed bool) (*config.Loaded, error) {
+	l, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	if existed && !l.Exists {
+		return nil, fmt.Errorf("%s no longer exists", path)
+	}
+	return l, nil
 }

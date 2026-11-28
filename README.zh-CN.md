@@ -63,13 +63,13 @@ gh assistant serve --open                        # 在本地 Web 控制台里查
 |---|---|
 | `agents [--json] [--timeout 20s]` | 检测 `codex` 和 `claude`（Claude Code），限时读取每个 CLI 的实时模型目录（某个 CLI 失败只报告、不中断），解析每个角色的池并标出不可用条目。 |
 | `bind <owner/repo> [--write] [--id ID] [--json]` | 起草 profile，并给出每个字段的依据。默认只打印；`--write` 写入本地配置。没有 fork 时打印将会执行的 `gh repo fork` 命令，但不执行。 |
-| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | 列出 open issue 并做硬过滤：任何提到认领或接手的评论（`claim`、`claiming`、`take over`、`I'll take this`；`Abandon:` 视为释放，过期认领会注明）、同仓库关联的 open 或已合并 PR（关闭引用、交叉引用、connected 事件）、assignee、RFC/设计讨论、"等待报告者"类标签；其余按 profile 的路径、关键词和维护者开的 follow-up 打分。`--mark-seen` 才把本次结果记到 `seen/<repo>.json`。 |
+| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | 列出 open issue 并做硬过滤：任何提到认领或接手的评论（`claim`/`claims`/`claimed`/`claiming`、`take over`、`I'll take this`、`I will take/pick up/work on this`、`picking this up`、`认领`、`接手`；`Abandon:` 视为释放，过期认领会注明）、同仓库关联的 open 或已合并 PR（关闭引用、交叉引用、connected 事件）、assignee、RFC/设计讨论、跟踪类 issue（标题以 `Tracking:` 开头或带 `tracking` 标签）、"等待报告者"类标签、scope 在 `scan.skipScopes` 中的 `type(scope): ...` 标题，以及批量开出的 issue（同一作者 `scan.batchSize` 个及以上、相邻两个间隔不超过 `scan.batchMinutes`）；其余按 profile 的路径、关键词和维护者开的 follow-up 打分。创建超过 `scan.maxAgeHours` 的 issue 仍会列出，但标记为 `~`，`watch` 不会把它当作新 issue 报告。`--mark-seen` 才把本次结果记到 `seen/<repo>.json`。 |
 | `status [--json]` | 列出 `jobs/*.json`（原子写、带 schema 版本）。 |
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
 | `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败（check run 和 commit status）就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
 | `serve [--addr 127.0.0.1:7777] [--open]` | 运行本地 Web 控制台（见 [Web 控制台](#web-控制台)），直到 Ctrl-C。非回环地址的 `--addr` 还需要 `--allow-remote`。 |
-| `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。`--once` 在本轮有任何操作失败时以非零退出。 |
+| `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略创建不到 `watch.graceSeconds` 或超过 profile 中 `scan.maxAgeHours` 的 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。每一轮开始前重新读取配置，闸门、池、profile、`repos` 和间隔的修改从下一轮起生效；配置无效时只报告一次，并继续使用上一份有效配置。`--once` 在本轮有任何操作失败时以非零退出。 |
 
 ### 流水线阶段
 
@@ -115,7 +115,7 @@ gh assistant serve --open
 - 只监听 `127.0.0.1`。非回环地址需要同时显式给出 `--addr` 和 `--allow-remote`；此后任何能访问到它并持有 token 的人都能以你的身份操作。而且明文 HTTP 会让 token 和会话 cookie 不加密地经过网络。更安全的做法是用 SSH 隧道访问回环监听（`ssh -L 7777:127.0.0.1:7777 host`）。这种模式下，控制台不能设置验证命令（会作为 shell 命令运行），无论是编辑 profile 还是保存带验证命令的 bind 草稿；`Host` 只接受本机自己的地址。
 - 每次启动在 URL 中打印一个新的随机 token。打开该地址时 token 被换成 `HttpOnly`、`SameSite=Strict` 的会话 cookie，外加一个会话密钥：页面从 URL 片段（不会发给任何服务器）取得它并存在本源的存储里；token 随即从地址栏移除。每个 API 调用两者都要。浏览器会把 cookie 发给同一主机的所有端口，正是这个密钥让收到 cookie 的其他本地服务无法使用控制台。
 - `Host` 头不是服务自身地址的请求一律拒绝（防 DNS rebinding）。修改必须是同源的 `POST`，带 JSON 正文；每个请求都带会话密钥。
-- 没有任何接口会执行你传入的命令。可做的动作就是流水线自己的：批准、拒绝、继续、放弃；配置修改经配置解析器校验。已在运行的 `watch` 沿用它启动时的配置，修改闸门后请重启它。批准后仍然是先记意图、写入、回读、再记回执，并且只放行你看到原文的那个闸门：闸门被重新准备过，或已不再是 `confirm`，就什么也不运行。修改后的 PR 描述必须保留 `Fixes #N`。
+- 没有任何接口会执行你传入的命令。可做的动作就是流水线自己的：批准、拒绝、继续、放弃；配置修改经配置解析器校验。已在运行的 `watch` 会在下一轮读取修改后的配置。批准后仍然是先记意图、写入、回读、再记回执，并且只放行你看到原文的那个闸门：闸门被重新准备过，或已不再是 `confirm`，就什么也不运行。修改后的 PR 描述必须保留 `Fixes #N`。
 - issue 标题、评论、PR 文本和日志一律按纯文本渲染，从不当作 HTML，并有严格的 Content-Security-Policy。
 
 ## 配置
@@ -147,6 +147,14 @@ gh assistant serve --open
 - **工作目录。** checkout 默认放在 `<workdir>/<owner>/<repo>`，每个 issue 的 worktree 为 `<workdir>/<owner>/<repo>-<issue>`；profile 的 `checkout` 可以覆盖。
 - **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑或在控制台里批准。确认闸门会先准备好它要批准的原文（认领评论、PR 标题和描述），阶段发出的就是这段文本。`babysit` 设为 `confirm` 时，每轮先询问，对评审意见的普通回复也要等批准后才发。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
 - **Profile。** 没有内置仓库。profile 从安全默认值开始（不发认领评论、合并默认分支、绝不强推、英文、Conventional Commits），再由 `bind` 细化。写出的字段替换默认值，嵌套对象按字段合并，数组整体替换，未知字段报错。[`examples/profiles/`](examples/profiles) 里有两个公开仓库的手写 profile。
+- **扫描过滤**写在 profile 的 `scan` 对象里，与打分用的 `paths`、`keywords` 并列：
+
+  ```json
+  "scan": { "maxAgeHours": 6, "skipScopes": ["web", "ios"], "batchSize": 3, "batchMinutes": 15 }
+  ```
+
+  `maxAgeHours`（默认 6，`0` 表示关闭）限定 `watch` 把哪些 issue 当作新 issue 报告：较新的 issue 被关闭后，更早的 issue 会滑进列表窗口，不应被误判为新 issue；`scan` 仍会列出它们并标记 `~`，`run` 也仍然接受。`skipScopes`（默认为空）排除标题形如 Conventional Commit、且 scope（按 `,` 和 `/` 拆分）属于你不参与的领域的 issue，例如 `feat(web/chat): ...`。`batchSize` 和 `batchMinutes`（默认 15 分钟内 3 个，`batchSize: 0` 表示关闭）排除同一作者批量开出的 issue，这类 issue 通常是计划内的工作；只在一次扫描读到的 issue 之间比较。
+- **重新加载。** `watch` 在每一轮扫描或 babysit 之前重新读取并校验配置。有效的修改从该轮起生效（agent 池只影响之后创建的 Job，已有 Job 保留固定的 agent）；无效的修改每种错误只记录一次，并继续使用上一份有效配置。`identity` 只在启动时读取。
 
 ## 安全
 

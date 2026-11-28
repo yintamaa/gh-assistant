@@ -32,6 +32,9 @@ type Candidate struct {
 	Excluded []string `json:"excluded,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
 	Seen     bool     `json:"seen"`
+	// Old means the issue was created more than the profile's
+	// scan.maxAgeHours ago: watch does not report it as new.
+	Old bool `json:"old,omitempty"`
 }
 
 // Eligible reports whether no hard filter matched.
@@ -45,19 +48,31 @@ type Options struct {
 	// Grace excludes issues younger than this, so a claim or linked PR
 	// posted right after creation is seen before deciding.
 	Grace time.Duration
+	// NewOnly excludes issues created more than the profile's
+	// scan.maxAgeHours ago (watch); otherwise they are only marked Old.
+	NewOnly bool
 }
 
 var (
 	// claimRe is deliberately broad: any comment that talks about claiming
 	// or taking the issue counts, because a false "claimed" only skips an
 	// issue while a missed claim duplicates someone's work.
-	claimRe   = regexp.MustCompile(`(?i)\b(claim(?:ing|ed)?|take over|taking over|i'?ll take (?:this|it)|i'?m (?:working on|taking) (?:this|it))\b`)
+	// The Chinese words are \x{8ba4}\x{9886} "claim" and \x{63a5}\x{624b}
+	// "take over"; \b is ASCII-only, so they sit outside it.
+	claimRe = regexp.MustCompile(`(?i)\b(claim(?:s|ed|ing)?|take over|taking over|took over|` +
+		`i(?:['\x{2019}]?ll| will) (?:take|pick up|work on) (?:this|it)|` +
+		`i['\x{2019}]?m (?:working on|taking|picking up) (?:this|it)|` +
+		`pick(?:s|ing|ed)? (?:(?:this|it) up|up (?:this|it)))\b|\x{8ba4}\x{9886}|\x{63a5}\x{624b}`)
 	abandonRe = regexp.MustCompile(`(?im)^\s*abandon\s*:`)
 	rfcTitle  = regexp.MustCompile(`(?i)^\s*(\[(rfc|design|discussion|proposal)\]|(rfc|design|proposal)\s*[:(\x{ff1a}])|\[rfc\]`)
 	// Chinese keywords are written as escapes so the source stays ASCII:
 	// \x{8ddf}\x{8e2a} "tracking", \x{6e05}\x{5355} "checklist",
 	// \x{540e}\x{7eed} "follow-up", \x{7684} "of", \x{ff08} full-width "(".
-	trackingRe = regexp.MustCompile(`(?i)\b(tracking|umbrella|checklist|inventory|meta)\b|\x{8ddf}\x{8e2a}|\x{6e05}\x{5355}`)
+	// trackingTitle marks an umbrella issue by its title prefix.
+	trackingTitle = regexp.MustCompile(`(?i)^\s*(\[tracking\]|tracking\s*[:\x{ff1a}])`)
+	// scopedTitle is a Conventional-Commit-style title, "type(scope)!: ...".
+	scopedTitle = regexp.MustCompile(`^\s*[A-Za-z]+\(([^)]*)\)!?\s*[:\x{ff1a}]`)
+	trackingRe  = regexp.MustCompile(`(?i)\b(tracking|umbrella|checklist|inventory|meta)\b|\x{8ddf}\x{8e2a}|\x{6e05}\x{5355}`)
 	// followRe detects maintainer follow-ups. The Chinese word for
 	// "follow-up" also means "subsequent", so it only counts next to an issue
 	// reference.
@@ -69,6 +84,10 @@ var rfcLabels = []string{"rfc", "design", "discussion", "proposal", "needs-desig
 var waitingLabels = []string{"needs-info", "needs more info", "needs-more-info", "need-info", "waiting-for-reporter", "awaiting-response", "awaiting-reply", "needs-repro", "needs reproduction"}
 
 var closedOutLabels = []string{"wontfix", "won't fix", "duplicate", "invalid", "blocked", "on-hold"}
+
+var trackingLabels = []string{"tracking"}
+
+const trackingAdvice = "open a separate issue for one item before claiming it"
 
 var bonusLabels = map[string]int{"good first issue": 2, "help wanted": 2}
 
@@ -135,6 +154,36 @@ func activeClaim(comments []ghx.Comment) (claim *ghx.Comment, lastActivity time.
 	return claim, lastActivity
 }
 
+// claimVerb names what the matched claim phrase did.
+func claimVerb(body string) string {
+	m := strings.ToLower(claimRe.FindString(body))
+	if strings.HasPrefix(m, "tak") || strings.HasPrefix(m, "took") || m == "\u63a5\u624b" {
+		return "taken over"
+	}
+	return "claimed"
+}
+
+// skippedScope returns the first scope segment of a "type(scope): ..." title
+// that the profile skips.
+func skippedScope(title string, skip []string) string {
+	if len(skip) == 0 {
+		return ""
+	}
+	m := scopedTitle.FindStringSubmatch(title)
+	if m == nil {
+		return ""
+	}
+	for _, seg := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == '/' }) {
+		seg = strings.TrimSpace(seg)
+		for _, s := range skip {
+			if seg != "" && strings.EqualFold(seg, strings.TrimSpace(s)) {
+				return seg
+			}
+		}
+	}
+	return ""
+}
+
 // Evaluate applies the hard filters and scoring to one issue.
 func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candidate {
 	now := opt.Now
@@ -148,11 +197,14 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 	if opt.Grace > 0 && !is.CreatedAt.IsZero() && now.Sub(is.CreatedAt) < opt.Grace {
 		c.Excluded = append(c.Excluded, fmt.Sprintf("created %s ago; waiting out the %s grace period", now.Sub(is.CreatedAt).Round(time.Second), opt.Grace))
 	}
-	if claim, last := activeClaim(is.Comments); claim != nil {
-		verb := "claimed"
-		if v := strings.ToLower(claimRe.FindStringSubmatch(claim.Body)[1]); strings.HasPrefix(v, "tak") {
-			verb = "taken over"
+	if h := p.Scan.MaxAgeHours; h > 0 && !is.CreatedAt.IsZero() && now.Sub(is.CreatedAt) > time.Duration(h)*time.Hour {
+		c.Old = true
+		if opt.NewOnly {
+			c.Excluded = append(c.Excluded, fmt.Sprintf("created %s, past the %dh max age for new issues (scan.maxAgeHours)", ago(now, is.CreatedAt), h))
 		}
+	}
+	if claim, last := activeClaim(is.Comments); claim != nil {
+		verb := claimVerb(claim.Body)
 		who := "@" + claim.Author
 		if opt.Self != "" && strings.EqualFold(claim.Author, opt.Self) {
 			who = "you"
@@ -185,10 +237,13 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 		c.Excluded = append(c.Excluded, "assigned to "+strings.Join(is.Assignees, ", "))
 	}
 	rfc := rfcTitle.MatchString(is.Title)
+	tracking := trackingTitle.MatchString(is.Title)
 	for _, l := range is.Labels {
 		switch {
 		case labelMatches(l, rfcLabels):
 			rfc = true
+		case labelMatches(l, trackingLabels):
+			tracking = true
 		case labelMatches(l, waitingLabels):
 			c.Excluded = append(c.Excluded, "waiting for reporter (label "+l+")")
 		case labelMatches(l, closedOutLabels):
@@ -198,8 +253,14 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 	if rfc {
 		c.Excluded = append(c.Excluded, "RFC / design discussion")
 	}
-	if trackingRe.MatchString(is.Title) {
-		c.Notes = append(c.Notes, "tracking/checklist issue: open a separate issue for one item before claiming it")
+	switch {
+	case tracking:
+		c.Excluded = append(c.Excluded, "tracking issue: "+trackingAdvice)
+	case trackingRe.MatchString(is.Title):
+		c.Notes = append(c.Notes, "tracking/checklist issue: "+trackingAdvice)
+	}
+	if seg := skippedScope(is.Title, p.Scan.SkipScopes); seg != "" {
+		c.Excluded = append(c.Excluded, fmt.Sprintf("scope %q is in scan.skipScopes", seg))
 	}
 	if is.CommentsTotal > len(is.Comments) {
 		c.Notes = append(c.Notes, fmt.Sprintf("only the last %d of %d comments were checked for claims", len(is.Comments), is.CommentsTotal))
@@ -265,8 +326,12 @@ func Evaluate(repo string, p profiles.Profile, is ghx.Issue, opt Options) Candid
 // candidates first by score, then newest.
 func Run(repo string, p profiles.Profile, issues []ghx.Issue, seen state.Seen, opt Options) []Candidate {
 	out := make([]Candidate, 0, len(issues))
+	batched := Batches(p, issues)
 	for _, is := range issues {
 		c := Evaluate(repo, p, is, opt)
+		if reason, ok := batched[is.Number]; ok {
+			c.Excluded = append(c.Excluded, reason)
+		}
 		if t, ok := seen.Issues[strconv.Itoa(is.Number)]; ok && t.Equal(is.UpdatedAt) {
 			c.Seen = true
 		}
@@ -282,6 +347,42 @@ func Run(repo string, p profiles.Profile, issues []ghx.Issue, seen state.Seen, o
 		}
 		return x.Number > y.Number
 	})
+	return out
+}
+
+// Batches finds issues opened in a batch: at least scan.batchSize issues by
+// one author, each created within scan.batchMinutes of that author's
+// previous one. It returns the exclusion reason per issue number. Only the
+// issues passed in are considered.
+func Batches(p profiles.Profile, issues []ghx.Issue) map[int]string {
+	size, gap := p.Scan.BatchSize, time.Duration(p.Scan.BatchMinutes)*time.Minute
+	out := map[int]string{}
+	if size < 2 || gap <= 0 {
+		return out
+	}
+	byAuthor := map[string][]ghx.Issue{}
+	for _, is := range issues {
+		if is.Author == "" || is.CreatedAt.IsZero() {
+			continue
+		}
+		key := strings.ToLower(is.Author)
+		byAuthor[key] = append(byAuthor[key], is)
+	}
+	for _, list := range byAuthor {
+		sort.SliceStable(list, func(a, b int) bool { return list[a].CreatedAt.Before(list[b].CreatedAt) })
+		start := 0
+		for i := 1; i <= len(list); i++ {
+			if i < len(list) && list[i].CreatedAt.Sub(list[i-1].CreatedAt) <= gap {
+				continue
+			}
+			if n := i - start; n >= size {
+				for _, is := range list[start:i] {
+					out[is.Number] = fmt.Sprintf("part of a batch of %d by @%s (likely planned work)", n, is.Author)
+				}
+			}
+			start = i
+		}
+	}
 	return out
 }
 

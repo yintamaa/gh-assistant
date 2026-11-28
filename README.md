@@ -79,13 +79,13 @@ gh assistant serve --open                        # the same jobs and config in a
 |---|---|
 | `agents [--json] [--timeout 20s]` | Detects `codex` and `claude` (Claude Code), reads each live model catalog with a per-CLI timeout (a failing CLI is reported, not fatal) and resolves every role pool, marking unavailable entries. |
 | `bind <owner/repo> [--write] [--id ID] [--json]` | Drafts a profile with the evidence for each field. Prints by default; `--write` saves it to the local config. If you have no fork it prints the `gh repo fork` command it would run, but does not run it. |
-| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | Lists open issues and applies hard filters: any comment about claiming or taking the issue (`claim`, `claiming`, `take over`, `I'll take this`; `Abandon:` releases it; stale claims are flagged), a linked open or merged PR in the same repository (closing reference, cross-reference, connected event), an assignee, RFC/design discussions, labels that mean "waiting for the reporter". Scores the rest by profile paths and keywords and maintainer follow-ups. `--mark-seen` records what was shown in `seen/<repo>.json`. |
+| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | Lists open issues and applies hard filters: any comment about claiming or taking the issue (`claim`/`claims`/`claimed`/`claiming`, `take over`, `I'll take this`, `I will take/pick up/work on this`, `picking this up`, `认领`, `接手`; `Abandon:` releases it; stale claims are flagged), a linked open or merged PR in the same repository (closing reference, cross-reference, connected event), an assignee, RFC/design discussions, tracking issues (title starting with `Tracking:` or a `tracking` label), labels that mean "waiting for the reporter", `type(scope): ...` titles with a scope in `scan.skipScopes`, and batches (`scan.batchSize` or more issues by one author, each within `scan.batchMinutes` of the previous one). Scores the rest by profile paths and keywords and maintainer follow-ups. Issues created more than `scan.maxAgeHours` ago stay listed but are marked `~`: `watch` does not report them as new. `--mark-seen` records what was shown in `seen/<repo>.json`. |
 | `status [--json]` | Lists jobs in `jobs/*.json` (atomic writes, schema-versioned). |
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
 | `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks (check runs and commit statuses) caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
 | `serve [--addr 127.0.0.1:7777] [--open]` | Runs the local web console (see [Web console](#web-console)) until Ctrl-C. A non-loopback `--addr` also needs `--allow-remote`. |
-| `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). `--once` exits non-zero if anything in the pass failed. |
+| `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds` or older than the profile's `scan.maxAgeHours`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). Re-reads the config before every pass, so edits to gates, pools, profiles, `repos` and intervals apply from the next pass; an invalid config is reported once and the last good one is kept. `--once` exits non-zero if anything in the pass failed. |
 
 ### Pipeline stages
 
@@ -156,8 +156,7 @@ Security:
 - Requests whose `Host` header is not the server's own address are refused (DNS rebinding). Changes must be
   same-origin `POST`s with a JSON body, and every request carries the session key.
 - No endpoint runs a command you pass it. Actions are the pipeline's own: approve, reject, resume, abandon; config
-  edits go through the config parser. A `watch` that is already running keeps the config it started with; restart
-  it after changing gates. Approving still records the intent, writes, reads back and stores a receipt,
+  edits go through the config parser. A running `watch` picks up config edits on its next pass. Approving still records the intent, writes, reads back and stores a receipt,
   and releases only the gate whose text you saw: if the gate was prepared again, or is no longer `confirm`, nothing
   runs. An edited PR description must keep its `Fixes #N`.
 - Issue titles, comments, PR text and logs are only ever rendered as text, never as HTML, under a strict
@@ -207,6 +206,22 @@ Security:
   the base branch, never force-push, English, Conventional Commits) and `bind` refines it. Fields you set replace
   defaults, nested objects merge field by field, arrays replace, unknown fields are errors.
   [`examples/profiles/`](examples/profiles) has hand-written profiles for two public repositories.
+- **Scan filters** live in a profile's `scan` object next to the scoring hints `paths` and `keywords`:
+
+  ```json
+  "scan": { "maxAgeHours": 6, "skipScopes": ["web", "ios"], "batchSize": 3, "batchMinutes": 15 }
+  ```
+
+  `maxAgeHours` (default 6, `0` turns it off) limits which issues `watch` reports as new, so older issues that
+  slide into the listing window as newer ones are closed are not mistaken for new ones; `scan` still lists them,
+  marked `~`, and `run` still accepts them. `skipScopes` (default none) excludes issues titled like a Conventional
+  Commit whose scope, split on `,` and `/`, names an area you do not work on, for example
+  `feat(web/chat): ...`. `batchSize` and `batchMinutes` (default 3 within 15 minutes, `batchSize: 0` turns it off)
+  exclude issues one author opened in a batch, which are usually planned work; only the issues one scan reads are
+  compared.
+- **Reloading.** `watch` re-reads and validates the config before every scan or babysit pass. A valid edit applies
+  from that pass (agent pools only to jobs created afterwards; existing jobs keep their pinned agents); an invalid
+  one is logged once per distinct error and the last good config stays in use. `identity` is read only at start.
 
 ## Safety
 

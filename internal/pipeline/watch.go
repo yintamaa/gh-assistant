@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"time"
 
+	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/scan"
 	"github.com/yintamaa/gh-assistant/internal/state"
@@ -20,6 +22,10 @@ type WatchOptions struct {
 	// NewJob creates (and pins agents for) a job; used when watch.autoRun
 	// is set.
 	NewJob func(ctx context.Context, repo string, issue int) (*state.Job, error)
+	// Reload re-reads and validates the config. Watch calls it before every
+	// pass; on an error it keeps the last good config. Nil keeps the
+	// config watch started with.
+	Reload func() (*config.Loaded, error)
 
 	// afterJob runs between autoRun jobs so long jobs do not delay claim
 	// renewals and babysitting of open PRs.
@@ -28,6 +34,64 @@ type WatchOptions struct {
 	failures int
 	// status is the heartbeat file other processes (the console) read.
 	status *watchStatus
+	// warned holds the reload problems already logged since the last good
+	// load, so each one is logged once.
+	warned map[string]bool
+}
+
+// reload swaps in a freshly loaded config. A problem keeps the current
+// config and is logged once until a load succeeds again.
+func (o *WatchOptions) reload(e *Engine) {
+	if o.Reload == nil {
+		return
+	}
+	l, err := o.Reload()
+	if err != nil {
+		msg := fmt.Sprintf("watch: config reload failed, keeping the last good config: %v", err)
+		if o.warned == nil {
+			o.warned = map[string]bool{}
+		}
+		if !o.warned[msg] {
+			o.warned[msg] = true
+			e.printf("%s", msg)
+			if o.status != nil {
+				o.status.update(func(st *state.WatchStatus) {
+					st.Errors = appendWatchError(st.Errors, state.WatchError{At: e.now(), Message: msg})
+				})
+			}
+		}
+		return
+	}
+	o.warned = nil
+	if !reflect.DeepEqual(l.Config, e.Cfg.Config) {
+		e.printf("watch: config changed; using it from this pass on")
+		for _, w := range l.Warnings {
+			e.printf("watch: warning: %s", w)
+		}
+	}
+	e.Cfg = l
+}
+
+func appendWatchError(errs []state.WatchError, we state.WatchError) []state.WatchError {
+	errs = append(errs, we)
+	if len(errs) > maxWatchErrors {
+		errs = errs[len(errs)-maxWatchErrors:]
+	}
+	return errs
+}
+
+// intervals returns the scan and babysit intervals of the current config.
+func (e *Engine) intervals() (scan, babysit time.Duration) {
+	w := e.Cfg.Config.Watch
+	scan = time.Duration(w.ScanSeconds) * time.Second
+	if scan <= 0 {
+		scan = 90 * time.Second
+	}
+	babysit = time.Duration(w.BabysitSeconds) * time.Second
+	if babysit <= 0 {
+		babysit = time.Hour
+	}
+	return scan, babysit
 }
 
 func (o *WatchOptions) fail(e *Engine, format string, args ...any) {
@@ -36,10 +100,7 @@ func (o *WatchOptions) fail(e *Engine, format string, args ...any) {
 	if o.status != nil {
 		msg := fmt.Sprintf(format, args...)
 		o.status.update(func(st *state.WatchStatus) {
-			st.Errors = append(st.Errors, state.WatchError{At: e.now(), Message: msg})
-			if len(st.Errors) > maxWatchErrors {
-				st.Errors = st.Errors[len(st.Errors)-maxWatchErrors:]
-			}
+			st.Errors = appendWatchError(st.Errors, state.WatchError{At: e.now(), Message: msg})
 		})
 	}
 }
@@ -74,23 +135,19 @@ func (w *watchStatus) update(fn func(*state.WatchStatus)) {
 }
 
 // Watch scans bound repositories for new issues and babysits open jobs until
-// ctx is cancelled.
+// ctx is cancelled. The config is reloaded before every pass (see
+// WatchOptions.Reload), so gates, pools, profiles, repos and intervals
+// changed meanwhile apply from the next pass on.
 func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
-	w := e.Cfg.Config.Watch
-	scanEvery := time.Duration(w.ScanSeconds) * time.Second
-	if scanEvery <= 0 {
-		scanEvery = 90 * time.Second
-	}
-	babysitEvery := time.Duration(w.BabysitSeconds) * time.Second
-	if babysitEvery <= 0 {
-		babysitEvery = time.Hour
-	}
+	scanEvery, babysitEvery := e.intervals()
 	// Only one watch per data directory writes watch.json; another one
 	// (a `watch --once` next to a running watch) leaves it alone.
-	status := &watchStatus{store: e.Store, st: state.WatchStatus{
-		PID: os.Getpid(), StartedAt: time.Now().UTC(), Repos: e.Cfg.Config.Repos,
-		ScanSeconds: int(scanEvery / time.Second), BabysitSeconds: int(babysitEvery / time.Second), AutoRun: w.AutoRun,
-	}}
+	status := &watchStatus{store: e.Store, st: state.WatchStatus{PID: os.Getpid(), StartedAt: time.Now().UTC()}}
+	describe := func(st *state.WatchStatus) {
+		st.Repos, st.AutoRun = e.Cfg.Config.Repos, e.Cfg.Config.Watch.AutoRun
+		st.ScanSeconds, st.BabysitSeconds = int(scanEvery/time.Second), int(babysitEvery/time.Second)
+	}
+	describe(&status.st)
 	if err := os.MkdirAll(e.Store.Dir, 0o700); err != nil {
 		return err
 	}
@@ -130,6 +187,12 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 	opt.afterJob = babysitIfDue
 	for {
 		opt.failures = 0
+		if now := time.Now(); lastScan.IsZero() || now.Sub(lastScan) >= scanEvery || now.Sub(lastBabysit) >= babysitEvery {
+			// A pass is due: pick up config edits made since the last one.
+			opt.reload(e)
+			scanEvery, babysitEvery = e.intervals()
+			status.update(describe)
+		}
 		if now := time.Now(); lastScan.IsZero() || now.Sub(lastScan) >= scanEvery {
 			lastScan = now
 			e.scanOnce(ctx, &opt)
@@ -174,7 +237,7 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 			opt.fail(e, "watch: %s: %v; skipping this repository", repo, err)
 			continue
 		}
-		cands := scan.Run(repo, prof, issues, seen, scan.Options{Now: e.now(), Self: e.Identity.Login, Grace: grace})
+		cands := scan.Run(repo, prof, issues, seen, scan.Options{Now: e.now(), Self: e.Identity.Login, Grace: grace, NewOnly: true})
 		var reported []scan.Candidate
 		record := make([]state.WatchCandidate, 0, len(cands))
 		for _, c := range cands {

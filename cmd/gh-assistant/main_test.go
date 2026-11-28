@@ -140,3 +140,42 @@ func TestServeRefusesNonLoopbackWithoutAllowRemote(t *testing.T) {
 		}
 	}
 }
+
+func TestReloadConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	good := `{"profiles": {"demo": {"upstream": "example/demo"}}}`
+	tests := []struct {
+		name    string
+		content *string // nil: no file
+		existed bool
+		wantErr string
+		repos   int
+	}{
+		{name: "valid", content: &good, existed: true, repos: 1},
+		{name: "invalid", content: strp(`{"gates": {"claim": "maybe"}}`), existed: true, wantErr: "must be auto, confirm or off"},
+		{name: "deleted", existed: true, wantErr: "no longer exists"},
+		{name: "never existed", existed: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = os.Remove(path)
+			if tt.content != nil {
+				if err := os.WriteFile(path, []byte(*tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l, err := reloadConfig(path, tt.existed)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err=%v want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || len(l.Config.Repos) != tt.repos {
+				t.Fatalf("l=%+v err=%v", l, err)
+			}
+		})
+	}
+}
+
+func strp(s string) *string { return &s }
