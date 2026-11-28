@@ -153,8 +153,10 @@ data always goes to a human.
    read back is marked `mismatch` and blocks the job.
 3. **Only reviewed commits leave the machine.** `push` refuses any HEAD other than the recorded reviewed commit;
    submit and babysit send moved branches back through review first. With `forcePush`, the lease is only taken over
-   the sha this job pushed last; a fork branch at any other commit blocks the job. Writes need the viewer's login,
-   and read-back only accepts that account's comments.
+   the sha this job pushed last; a fork branch at any other commit blocks the job. The reviewed sha is pinned before
+   the reviewer starts and discarded if HEAD moves during review or verify. Writes need the viewer's login (which must
+   match `identity.github` when set), and read-back only accepts that account's comments. A resumed stage refuses a
+   worktree with uncommitted changes to tracked files.
 4. **Narrow allowlist.** The `gh`/`git` runner checks every invocation before starting a process. Reads stay allowed.
    GitHub writes are exactly `gh issue comment N --repo R --body-file F`, `gh pr comment …` (same shape),
    `gh pr create --repo --base --head owner:branch --title --body-file [--draft]` and

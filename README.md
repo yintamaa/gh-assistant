@@ -162,7 +162,9 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
 - **Only reviewed commits are pushed.** A push is refused unless HEAD is the commit the last clean review saw (a
   clean merge of the base branch into it keeps that status). Force-pushing, where the profile allows it, may only
   replace history this job pushed itself, never a commit someone else added to the fork branch. Writes also need a
-  known GitHub login: read-back only accepts comments by that account.
+  known GitHub login: read-back only accepts comments by that account, and `gh` must be logged in as
+  `identity.github` when that is set. A resumed stage stops if the worktree has uncommitted changes to tracked files
+  (they would not be the pipeline's), and `watch` only acts on repositories listed in `repos`.
 - **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
   `run --dry-run`) never get a writing client.
 - **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside
