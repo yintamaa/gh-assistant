@@ -1,5 +1,5 @@
 // Package ghx is a thin runner for the gh and git CLIs. Every invocation goes
-// through a read-only guard in phase 1: anything that could write to GitHub
+// through an allowlist (see Policy): by default anything that could write to GitHub
 // (comments, pushes, PRs, REST writes, GraphQL mutations) is refused before a
 // process is started.
 package ghx
@@ -16,7 +16,7 @@ import (
 )
 
 // ErrWriteRefused is returned for any command the read-only guard rejects.
-var ErrWriteRefused = errors.New("refused: phase 1 is read-only and never writes to GitHub")
+var ErrWriteRefused = errors.New("refused by the gh-assistant command allowlist")
 
 // Runner runs one external command and returns stdout. Tests inject fakes.
 type Runner interface {
@@ -84,9 +84,10 @@ var ghReadOnly = map[string]bool{
 	"issue view": true, "issue list": true,
 	"pr view": true, "pr list": true, "pr checks": true, "pr diff": true,
 	"repo view": true, "auth status": true,
+	"run view": true, "run list": true,
 }
 
-// CheckReadOnly decides whether name+args is safe in phase 1. It is an
+// CheckReadOnly decides whether name+args is read-only. It is an
 // allowlist: unknown commands are refused.
 func CheckReadOnly(name string, args []string) error {
 	refuse := func(why string) error {

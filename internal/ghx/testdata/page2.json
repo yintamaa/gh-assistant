@@ -1,4 +1,4 @@
 {"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":"CUR2"},"nodes":[
 {"number":11,"title":"ghost author","url":"u","body":"","createdAt":"2026-11-20T10:00:00Z","updatedAt":"2026-11-20T10:00:00Z","authorAssociation":"NONE","author":null,
- "assignees":{"nodes":[{"login":"a"}]},"labels":{"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"timelineItems":{"nodes":[]}}
+ "assignees":{"nodes":[{"login":"a"}]},"labels":{"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[{"number":5,"state":"MERGED","url":"p5","repository":{"nameWithOwner":"example/repo"}}]},"timelineItems":{"nodes":[]}}
 ]}}}}

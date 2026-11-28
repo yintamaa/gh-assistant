@@ -62,6 +62,7 @@ author{login}
 assignees(first:10){nodes{login}}
 labels(first:30){nodes{name}}
 comments(last:50){totalCount nodes{author{login} authorAssociation body createdAt}}
+closedByPullRequestsReferences(first:10,includeClosedPrs:true){nodes{number state url repository{nameWithOwner}}}
 timelineItems(last:50,itemTypes:[CROSS_REFERENCED_EVENT,CONNECTED_EVENT]){nodes{__typename
   ... on CrossReferencedEvent{source{__typename ... on PullRequest{number state url repository{nameWithOwner}}}}
   ... on ConnectedEvent{subject{__typename ... on PullRequest{number state url repository{nameWithOwner}}}}}}`
@@ -106,6 +107,9 @@ type gqlIssue struct {
 			CreatedAt         time.Time `json:"createdAt"`
 		} `json:"nodes"`
 	} `json:"comments"`
+	ClosedBy struct {
+		Nodes []gqlPR `json:"nodes"`
+	} `json:"closedByPullRequestsReferences"`
 	Timeline struct {
 		Nodes []struct {
 			Type    string `json:"__typename"`
@@ -151,11 +155,19 @@ func (g gqlIssue) project() Issue {
 		is.Comments = append(is.Comments, Comment{Author: login(c.Author), AuthorAssociation: c.AuthorAssociation, Body: c.Body, CreatedAt: c.CreatedAt})
 	}
 	seen := map[string]bool{}
+	var refs []*gqlPR
+	for i := range g.ClosedBy.Nodes {
+		g.ClosedBy.Nodes[i].Type = "PullRequest"
+		refs = append(refs, &g.ClosedBy.Nodes[i])
+	}
 	for _, n := range g.Timeline.Nodes {
 		pr := n.Source
 		if pr == nil {
 			pr = n.Subject
 		}
+		refs = append(refs, pr)
+	}
+	for _, pr := range refs {
 		if pr == nil || pr.Type != "PullRequest" {
 			continue
 		}

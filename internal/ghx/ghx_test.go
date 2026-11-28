@@ -94,6 +94,9 @@ func TestOpenIssuesPaginatesAndProjects(t *testing.T) {
 	if len(first.LinkedPRs) != 1 || first.LinkedPRs[0].Number != 99 || first.LinkedPRs[0].State != "OPEN" {
 		t.Fatalf("linked PRs deduped wrong: %+v", first.LinkedPRs)
 	}
+	if len(issues[1].LinkedPRs) != 1 || issues[1].LinkedPRs[0].State != "MERGED" || issues[1].LinkedPRs[0].Repo != "example/repo" {
+		t.Fatalf("closing reference not projected: %+v", issues[1].LinkedPRs)
+	}
 	if issues[1].Author != "ghost" || issues[1].Assignees[0] != "a" {
 		t.Fatalf("%+v", issues[1])
 	}
@@ -171,5 +174,54 @@ func TestRepoHelpers(t *testing.T) {
 		if err := CheckReadOnly("git", bad); !errors.Is(err, ErrWriteRefused) {
 			t.Fatalf("git %v allowed", bad)
 		}
+	}
+}
+
+func TestPipelineWriteShapes(t *testing.T) {
+	p := Policy{LocalGit: true, GitHubWrites: true, ForkRemote: "fork", Protected: []string{"main"}}
+	allowed := [][]string{
+		{"gh", "issue", "comment", "12", "--repo", "example/demo", "--body-file", "/tmp/b.md"},
+		{"gh", "pr", "comment", "100", "--repo", "example/demo", "--body-file", "/tmp/b.md"},
+		{"gh", "pr", "create", "--repo", "example/demo", "--base", "main", "--head", "me:fix/1-x", "--title", "fix: x", "--body-file", "/tmp/b.md"},
+		{"git", "worktree", "add", "-b", "fix/1-x", "/w/demo-1", "origin/main"},
+		{"git", "config", "--local", "user.email", "me@example.com"},
+		{"git", "remote", "add", "fork", "git@github.com:me/demo.git"},
+		{"git", "commit", "-F", "/tmp/msg"},
+		{"git", "merge", "--no-edit", "origin/main"},
+		{"git", "clone", "https://github.com/example/demo.git", "/w/example/demo"},
+	}
+	for _, c := range allowed {
+		if err := CheckCommand(c[0], c[1:], p); err != nil {
+			t.Errorf("refused %v: %v", c, err)
+		}
+	}
+	refused := [][]string{
+		{"gh", "issue", "comment", "12", "--repo", "example/demo", "--body", "inline"},
+		{"gh", "issue", "comment", "12", "--repo", "example/demo", "--body-file", "-"},
+		{"gh", "issue", "comment", "12", "--repo", "example/demo", "--body-file", "/b", "--edit-last"},
+		{"gh", "pr", "create", "--repo", "example/demo", "--base", "main", "--head", "me:fix", "--title", "t", "--body-file", "/b", "--web"},
+		{"gh", "issue", "close", "12"},
+		{"gh", "pr", "merge", "100", "--squash"},
+		{"git", "config", "--global", "user.email", "x"},
+		{"git", "config", "--local", "core.hooksPath", "/tmp"},
+		{"git", "remote", "add", "origin", "x"},
+		{"git", "remote", "set-url", "fork", "x"},
+		{"git", "commit", "--amend", "-F", "/m"},
+		{"git", "reset", "--hard", "HEAD~1"},
+		{"git", "branch", "-D", "fix/1"},
+		{"git", "rebase", "origin/main"},
+		{"git", "clone", "file:///etc", "/x"},
+	}
+	for _, c := range refused {
+		if err := CheckCommand(c[0], c[1:], p); !errors.Is(err, ErrWriteRefused) {
+			t.Errorf("allowed %v", c)
+		}
+	}
+	// Without the write policy the same comment is refused.
+	if err := CheckCommand("gh", allowed[0][1:], Policy{LocalGit: true}); err == nil {
+		t.Fatal("comment allowed without GitHubWrites")
+	}
+	if err := CheckCommand("git", allowed[3][1:], Policy{}); err == nil {
+		t.Fatal("worktree add allowed read-only")
 	}
 }
