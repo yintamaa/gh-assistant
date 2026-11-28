@@ -1,0 +1,680 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/ghx"
+	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/prompts"
+	"github.com/yintamaa/gh-assistant/internal/scan"
+	"github.com/yintamaa/gh-assistant/internal/state"
+)
+
+func (jc *jobCtx) issueRef() prompts.Issue {
+	return prompts.Issue{Repo: jc.job.Upstream, Number: jc.job.Issue, Title: jc.job.Title}
+}
+
+func (jc *jobCtx) promptProfile() prompts.Profile {
+	return prompts.Profile{DefaultBranch: jc.prof.DefaultBranch, Language: jc.prof.Language, Commit: jc.prof.Commit, Verify: jc.prof.Verify}
+}
+
+// candidates returns the pinned execution and its fallbacks for role. For
+// review, agents that differ from the implementer come first so the
+// reviewer is independent whenever the pool allows it.
+func candidates(job *state.Job, role string) []agents.Execution {
+	var out []agents.Execution
+	if e, ok := job.Executions[role]; ok {
+		out = append(out, e)
+	}
+	out = append(out, job.Fallbacks[role]...)
+	if role == "review" {
+		impl := job.Executions["implement"]
+		var diff, same []agents.Execution
+		for _, e := range out {
+			if e.Provider == impl.Provider && e.Model == impl.Model {
+				same = append(same, e)
+			} else {
+				diff = append(diff, e)
+			}
+		}
+		out = append(diff, same...)
+	}
+	return out
+}
+
+// agent runs role's pool on task and decodes the answer into out.
+func (e *Engine) agent(ctx context.Context, jc *jobCtx, role string, task agents.Task, out any) (agents.Execution, error) {
+	execs := candidates(jc.job, role)
+	if len(execs) == 0 {
+		return agents.Execution{}, block("no available agent for role %s; configure agents.%s and re-run", role, role)
+	}
+	if e.Agents == nil {
+		return agents.Execution{}, block("agent runner not configured")
+	}
+	task.Role = role
+	if task.Timeout == 0 {
+		task.Timeout = e.AgentTimeout
+	}
+	raw, used, attempts, err := e.Agents.Run(ctx, execs, task)
+	for _, a := range attempts {
+		jc.job.Attempts = append(jc.job.Attempts, state.Attempt{Role: role, Agent: a.Agent, At: e.now(), OK: a.OK, Error: a.Error, LogRef: a.Log})
+	}
+	if err != nil {
+		last := ""
+		if len(attempts) > 0 {
+			last = attempts[len(attempts)-1].Error
+		}
+		if ctx.Err() != nil {
+			return agents.Execution{}, ctx.Err()
+		}
+		return agents.Execution{}, block("%s: every agent failed (last: %s)", role, last)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return used, block("%s: %s returned an answer that does not match the schema: %v", role, used, err)
+	}
+	return used, nil
+}
+
+// ensureCheckout clones the upstream if needed and fetches its default
+// branch.
+func (e *Engine) ensureCheckout(ctx context.Context, jc *jobCtx) error {
+	if jc.checkout == "" {
+		return block("no checkout directory: set workdir or profile.checkout")
+	}
+	if !fileExists(jc.checkout) {
+		if err := os.MkdirAll(filepath.Dir(jc.checkout), 0o755); err != nil {
+			return err
+		}
+		if err := jc.gh.Clone(ctx, jc.prof.Upstream, jc.checkout); err != nil {
+			return fmt.Errorf("clone %s: %w", jc.prof.Upstream, err)
+		}
+	}
+	return jc.gh.Fetch(ctx, jc.checkout, "origin", jc.prof.DefaultBranch)
+}
+
+// filters re-reads the issue and applies the scan hard filters, ignoring
+// our own claim.
+func (e *Engine) filters(ctx context.Context, jc *jobCtx) (ghx.Issue, []string, error) {
+	is, st, err := jc.gh.GetIssue(ctx, jc.prof.Upstream, jc.job.Issue)
+	if err != nil {
+		return is, nil, err
+	}
+	if st != "OPEN" {
+		return is, []string{"issue is " + strings.ToLower(st)}, nil
+	}
+	c := scan.Evaluate(jc.job.Repo, jc.prof, is, scan.Options{Now: e.now(), Self: e.Identity.Login})
+	var others []string
+	for _, x := range c.Excluded {
+		if !strings.Contains(x, " by you ") {
+			others = append(others, x)
+		}
+	}
+	return is, others, nil
+}
+
+func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	is, excluded, err := e.filters(ctx, jc)
+	if err != nil {
+		return err
+	}
+	if len(excluded) > 0 {
+		return discard("%s", strings.Join(excluded, "; "))
+	}
+	job.Title = is.Title
+	if err := e.ensureCheckout(ctx, jc); err != nil {
+		return err
+	}
+	prompt := prompts.Triage(prompts.Issue{Repo: job.Upstream, Number: job.Issue, Title: is.Title, Body: is.Body}, jc.promptProfile())
+	var t state.Triage
+	if _, err := e.agent(ctx, jc, "triage", agents.Task{Dir: jc.checkout, Prompt: prompt, Schema: prompts.TriageSchema}, &t); err != nil {
+		return err
+	}
+	job.Triage = &t
+	if !t.Fit {
+		return discard("triage: %s", t.Reason)
+	}
+	job.Note(e.now(), "triage", "fit (%s): %s", t.Size, t.Reason)
+	job.Stage = "claim"
+	return nil
+}
+
+func (e *Engine) claimText(jc *jobCtx) (string, error) {
+	job := jc.job
+	vars := profiles.ClaimVars{Summary: job.Title, Machine: e.Machine, Branch: job.Branch, Issue: job.Issue, Agent: candidateName(job, "implement")}
+	if job.Triage != nil {
+		vars.Plan, vars.ETA = job.Triage.Plan, job.Triage.ETA
+	}
+	return jc.prof.RenderClaim(vars)
+}
+
+func candidateName(job *state.Job, role string) string {
+	if e, ok := job.Executions[role]; ok {
+		return e.String()
+	}
+	return "agent"
+}
+
+func (e *Engine) claim(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	if jc.prof.Claim.Mode == profiles.ClaimNone {
+		job.Stage = "worktree"
+		return nil
+	}
+	if job.Intent("claim") == nil || job.Intent("claim").State != state.IntentDone {
+		// Right before posting: nobody else claimed it or opened a PR, and we
+		// are under the per-repo claim limit.
+		_, excluded, err := e.filters(ctx, jc)
+		if err != nil {
+			return err
+		}
+		if len(excluded) > 0 {
+			return discard("before claiming: %s", strings.Join(excluded, "; "))
+		}
+		if limit := e.Cfg.Config.Limits.ActiveClaimsPerRepo; limit > 0 {
+			jobs, _ := e.Store.List()
+			if n := state.ActiveClaims(jobs, job.Repo, job.ID); n >= limit {
+				return wait("activeClaimsPerRepo reached (%d/%d) for %s", n, limit, job.Repo)
+			}
+		}
+	}
+	text, err := e.claimText(jc)
+	if err != nil {
+		return block("render claim: %v", err)
+	}
+	job.ClaimText = text
+	url, err := e.comment(ctx, jc, "claim", job.Issue, text, false)
+	if err != nil {
+		return err
+	}
+	if job.Claim == nil {
+		job.Claim = &state.ClaimState{}
+	}
+	job.Claim.URL = url
+	if job.Claim.PostedAt.IsZero() {
+		job.Claim.PostedAt = e.now()
+	}
+	job.Stage = "worktree"
+	return nil
+}
+
+// maintainClaim renews a live claim before it goes stale, until the PR is
+// open.
+func (e *Engine) maintainClaim(ctx context.Context, jc *jobCtx) error {
+	job, hours := jc.job, jc.prof.Claim.RenewHours
+	if hours <= 0 || !job.HoldsClaim() || job.PR != 0 || jc.prof.Claim.Mode == profiles.ClaimNone {
+		return nil
+	}
+	last := job.Claim.PostedAt
+	if job.Claim.RenewedAt.After(last) {
+		last = job.Claim.RenewedAt
+	}
+	if e.now().Sub(last) < time.Duration(hours)*time.Hour {
+		return nil
+	}
+	n := job.Claim.Renewals + 1
+	body := fmt.Sprintf("Update: still working on this (stage: %s).", job.Stage)
+	if _, err := e.comment(ctx, jc, fmt.Sprintf("renew-%d", n), job.Issue, body, false); err != nil {
+		return err
+	}
+	job.Claim.Renewals, job.Claim.RenewedAt = n, e.now()
+	return e.save(job)
+}
+
+func (e *Engine) worktree(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	if err := e.ensureCheckout(ctx, jc); err != nil {
+		return err
+	}
+	if fileExists(job.Worktree) {
+		head, err := jc.gh.RevParse(ctx, job.Worktree, "HEAD")
+		if err != nil || head == "" {
+			return block("%s exists but is not a usable git worktree", job.Worktree)
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(job.Worktree), 0o755); err != nil {
+			return err
+		}
+		if sha, _ := jc.gh.RevParse(ctx, jc.checkout, "refs/heads/"+job.Branch); sha != "" {
+			if err := jc.gh.WorktreeAddExisting(ctx, jc.checkout, job.Worktree, job.Branch); err != nil {
+				return err
+			}
+		} else if err := jc.gh.WorktreeAdd(ctx, jc.checkout, job.Worktree, job.Branch, "origin/"+prof.DefaultBranch); err != nil {
+			return err
+		}
+	}
+	if e.Identity.Name != "" && e.Identity.Email != "" {
+		if err := jc.gh.SetIdentity(ctx, job.Worktree, e.Identity.Name, e.Identity.Email); err != nil {
+			return err
+		}
+	}
+	job.Stage = "implement"
+	return nil
+}
+
+type implementAnswer struct {
+	Summary             string `json:"summary"`
+	CommitMessage       string `json:"commitMessage"`
+	PRTitle             string `json:"prTitle"`
+	FailingTest         string `json:"failingTest"`
+	TestFailedBeforeFix bool   `json:"testFailedBeforeFix"`
+	Notes               string `json:"notes"`
+}
+
+// maxVerifyAttempts bounds implement passes that only fix verify failures.
+const maxVerifyAttempts = 2
+
+// change runs the implement agent with ctxt, verifies, and commits. It is
+// shared by implement, conflict resolution, CI fixes and review comments.
+func (e *Engine) change(ctx context.Context, jc *jobCtx, ctxt prompts.ImplementContext, fallbackMsg string) (implementAnswer, error) {
+	job := jc.job
+	var ans implementAnswer
+	for attempt := 1; ; attempt++ {
+		prompt := prompts.Implement(jc.issueRef(), jc.promptProfile(), ctxt)
+		if _, err := e.agent(ctx, jc, "implement", agents.Task{Dir: job.Worktree, Prompt: prompt, Schema: prompts.ImplementSchema, Write: true}, &ans); err != nil {
+			return ans, err
+		}
+		out, err := e.verify(ctx, jc)
+		if err == nil {
+			break
+		}
+		if attempt >= maxVerifyAttempts {
+			return ans, block("verify still fails after %d implement attempts: %v", attempt, err)
+		}
+		ctxt.VerifyFailure = out
+	}
+	if files, _ := jc.gh.ConflictFiles(ctx, job.Worktree); len(files) > 0 {
+		return ans, block("conflicts remain in %s", strings.Join(files, ", "))
+	}
+	msg := strings.TrimSpace(ans.CommitMessage)
+	if msg == "" {
+		msg = fallbackMsg
+	}
+	dirty, err := jc.gh.Dirty(ctx, job.Worktree)
+	if err != nil {
+		return ans, err
+	}
+	if dirty {
+		if err := jc.gh.Commit(ctx, job.Worktree, msg+"\n"); err != nil {
+			return ans, err
+		}
+	}
+	return ans, nil
+}
+
+func (e *Engine) implement(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	ctxt := prompts.ImplementContext{}
+	if job.Triage != nil {
+		ctxt.Triage = job.Triage.Plan + " Location: " + strings.Join(job.Triage.Location, ", ")
+	}
+	for _, f := range job.Findings {
+		ctxt.Findings = append(ctxt.Findings, fmt.Sprintf("[%s] %s (%s:%d) %s", f.Severity, f.Title, f.File, f.Line, f.Detail))
+	}
+	ans, err := e.change(ctx, jc, ctxt, fmt.Sprintf("fix: address #%d", job.Issue))
+	if err != nil {
+		return err
+	}
+	ahead, err := jc.gh.CommitsAhead(ctx, job.Worktree, "origin/"+jc.prof.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ahead) == "" {
+		return block("the implement agent made no change")
+	}
+	if len(job.Findings) == 0 && !ans.TestFailedBeforeFix {
+		job.Note(e.now(), "implement", "agent did not confirm a failing test before the fix")
+	}
+	job.Summary = ans.Summary
+	if ans.CommitMessage != "" && job.CommitMsg == "" {
+		job.CommitMsg = ans.CommitMessage
+	}
+	if ans.PRTitle != "" {
+		job.PRTitle = ans.PRTitle
+	}
+	job.Findings = nil
+	job.Stage = "review"
+	return nil
+}
+
+// verify runs the profile's verify commands in the worktree. They come from
+// the user's config, never from issue or comment text.
+func (e *Engine) verify(ctx context.Context, jc *jobCtx) (string, error) {
+	job := jc.job
+	timeout := e.VerifyTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Minute
+	}
+	for i, cmdline := range jc.prof.Verify {
+		vctx, cancel := context.WithTimeout(ctx, timeout)
+		cmd := exec.CommandContext(vctx, "sh", "-c", cmdline)
+		cmd.Dir = job.Worktree
+		cmd.WaitDelay = 5 * time.Second
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Run()
+		cancel()
+		log := filepath.Join(e.logDir(job), fmt.Sprintf("%s-verify-%d.log", e.now().Format("20060102T150405"), i+1))
+		if mkErr := os.MkdirAll(filepath.Dir(log), 0o700); mkErr == nil {
+			_ = os.WriteFile(log, append([]byte("$ "+cmdline+"\n"), out.Bytes()...), 0o600)
+		}
+		if err != nil {
+			tail := out.String()
+			if len(tail) > 8000 {
+				tail = tail[len(tail)-8000:]
+			}
+			return "$ " + cmdline + "\n" + tail, fmt.Errorf("%q failed: %v (log %s)", cmdline, err, log)
+		}
+	}
+	return "", nil
+}
+
+type reviewAnswer struct {
+	Findings []state.Finding `json:"findings"`
+}
+
+func actionable(f state.Finding) bool {
+	return f.Severity == "P0" || f.Severity == "P1" || f.Severity == "P2"
+}
+
+func (e *Engine) review(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	base := "origin/" + prof.DefaultBranch
+	findings, err := e.runReview(ctx, jc, base)
+	if err != nil {
+		return err
+	}
+	var real []state.Finding
+	for _, f := range findings {
+		if actionable(f) {
+			real = append(real, f)
+		}
+	}
+	if len(real) == 0 {
+		job.Findings = nil
+		job.Note(e.now(), "review", "clean (%d non-blocking notes)", len(findings))
+		job.Stage = "submit"
+		return nil
+	}
+	job.Rounds++
+	job.Findings = real
+	limit := e.Cfg.Config.Limits.ReviewRounds
+	if limit > 0 && job.Rounds > limit {
+		return block("review still reports %d problems after %d rounds (limit %d); a human should look", len(real), job.Rounds-1, limit)
+	}
+	job.Note(e.now(), "review", "round %d: %d findings, back to implement", job.Rounds, len(real))
+	job.Stage = "implement"
+	return nil
+}
+
+// runReview uses `codex review --base` for codex reviewers and a structured
+// review prompt for others, falling back through the pool.
+func (e *Engine) runReview(ctx context.Context, jc *jobCtx, base string) ([]state.Finding, error) {
+	job := jc.job
+	var lastErr error
+	for _, ex := range candidates(job, "review") {
+		if ex.Provider == "codex" {
+			found, log, err := e.Agents.CodexReview(ctx, ex, job.Worktree, base, e.AgentTimeout)
+			job.Attempts = append(job.Attempts, state.Attempt{Role: "review", Agent: ex.String(), At: e.now(), OK: err == nil, Error: errString(err), LogRef: log})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			out := make([]state.Finding, 0, len(found))
+			for _, f := range found {
+				out = append(out, state.Finding{Severity: f.Severity, Title: f.Title, File: f.File, Line: f.Line, Detail: f.Detail})
+			}
+			return out, nil
+		}
+		diff, err := jc.gh.Diff(ctx, job.Worktree, base)
+		if err != nil {
+			return nil, err
+		}
+		job2 := *job
+		job2.Executions = map[string]agents.Execution{"review": ex}
+		job2.Fallbacks = nil
+		var ans reviewAnswer
+		sub := &jobCtx{job: &job2, prof: jc.prof, gh: jc.gh, w: jc.w, checkout: jc.checkout}
+		if _, err := e.agent(ctx, sub, "review", agents.Task{Dir: job.Worktree, Prompt: prompts.Review(jc.issueRef(), jc.promptProfile(), diff), Schema: prompts.ReviewSchema}, &ans); err != nil {
+			job.Attempts = job2.Attempts
+			lastErr = err
+			continue
+		}
+		job.Attempts = job2.Attempts
+		return ans.Findings, nil
+	}
+	if lastErr == nil {
+		return nil, block("no available agent for role review")
+	}
+	var b blockError
+	if errors.As(lastErr, &b) {
+		return nil, lastErr
+	}
+	return nil, block("review: every agent failed (last: %v)", lastErr)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+var fixesRe = regexp.MustCompile(`(?i)\b(fix(es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)\b`)
+
+type prAnswer struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// updateBranch merges (or, if the profile says so, rebases onto) the latest
+// upstream default branch, resolving conflicts with the implement agent.
+func (e *Engine) updateBranch(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	if err := jc.gh.Fetch(ctx, job.Worktree, "origin", prof.DefaultBranch); err != nil {
+		return err
+	}
+	base := "origin/" + prof.DefaultBranch
+	if prof.Update == "rebase" && prof.ForcePush {
+		if err := jc.gh.Rebase(ctx, job.Worktree, base); err != nil {
+			return block("rebase onto %s failed; resolve it by hand: %v", base, err)
+		}
+		return nil
+	}
+	err := jc.gh.Merge(ctx, job.Worktree, base)
+	if errors.Is(err, ghx.ErrConflict) {
+		files, _ := jc.gh.ConflictFiles(ctx, job.Worktree)
+		_, err = e.change(ctx, jc, prompts.ImplementContext{Conflicts: files}, "Merge "+base)
+		return err
+	}
+	return err
+}
+
+func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	if job.PR == 0 {
+		if err := e.updateBranch(ctx, jc); err != nil {
+			return err
+		}
+		if out, err := e.verify(ctx, jc); err != nil {
+			return block("verify fails after merging %s: %v\n%s", prof.DefaultBranch, err, out)
+		}
+	}
+	if err := e.ensureForkRemote(ctx, jc); err != nil {
+		return err
+	}
+	if err := e.push(ctx, jc); err != nil {
+		return err
+	}
+	if err := e.openPR(ctx, jc); err != nil {
+		return err
+	}
+	if len(prof.Labels.Needs) > 0 && !prof.Labels.CanAdd {
+		body := fmt.Sprintf("Could a maintainer add the label(s) %s? I don't have permission to add labels.", quoteList(prof.Labels.Needs))
+		if _, err := e.comment(ctx, jc, "label-request", job.PR, body, true); err != nil {
+			return err
+		}
+	}
+	job.Stage = "babysit"
+	return nil
+}
+
+func quoteList(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = "`" + strings.ReplaceAll(s, "`", "") + "`"
+	}
+	return strings.Join(q, ", ")
+}
+
+// ensureForkRemote makes sure the worktree has the fork remote. A missing
+// fork is never created here: that needs `gh repo fork`, which the user runs.
+func (e *Engine) ensureForkRemote(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	if _, err := jc.gh.RemoteURL(ctx, job.Worktree, prof.ForkRemote); err == nil {
+		return e.setForkOwner(jc)
+	}
+	url := prof.ForkURL(e.Identity.Login)
+	if url == "" {
+		return block("no fork URL: set profile.fork or let gh-assistant read your GitHub login")
+	}
+	if prof.Fork == "" {
+		r, err := jc.gh.GetRepo(ctx, e.Identity.Login+"/"+prof.Name())
+		if err != nil || !r.Fork {
+			return block("no fork %s/%s found; create it with `gh repo fork %s --clone=false --remote=false` and re-run", e.Identity.Login, prof.Name(), prof.Upstream)
+		}
+	}
+	if err := jc.gh.AddRemote(ctx, job.Worktree, prof.ForkRemote, url); err != nil {
+		return err
+	}
+	return e.setForkOwner(jc)
+}
+
+var ownerFromURLRe = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/`)
+
+func (e *Engine) setForkOwner(jc *jobCtx) error {
+	if jc.job.ForkOwner != "" {
+		return nil
+	}
+	if m := ownerFromURLRe.FindStringSubmatch(jc.prof.ForkURL(e.Identity.Login)); m != nil {
+		jc.job.ForkOwner = m[1]
+	} else {
+		jc.job.ForkOwner = e.Identity.Login
+	}
+	if jc.job.ForkOwner == "" {
+		return block("cannot tell the fork owner; set profile.fork")
+	}
+	return nil
+}
+
+func (e *Engine) openPR(ctx context.Context, jc *jobCtx) error {
+	job, prof := jc.job, jc.prof
+	if job.PR != 0 {
+		return nil
+	}
+	head := job.ForkOwner + ":" + job.Branch
+	var title, body string
+	if in := job.Intent("pr-create"); in == nil || in.State != state.IntentDone {
+		title, body = e.prText(ctx, jc)
+	}
+	receipt, err := e.write(ctx, job, writeOp{
+		id: "pr-create", kind: "pr-create", target: job.Upstream + " " + head,
+		readback: func(ctx context.Context) (string, bool, error) {
+			pr, err := jc.gh.FindPR(ctx, job.Upstream, job.ForkOwner, job.Branch)
+			if err != nil || pr == nil {
+				return "", false, err
+			}
+			return fmt.Sprintf("%d %s", pr.Number, pr.URL), true, nil
+		},
+		perform: func(ctx context.Context) (string, error) {
+			return jc.w.CreatePR(ctx, job.Upstream, prof.DefaultBranch, head, title, body, false)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	var num int
+	var url string
+	if _, err := fmt.Sscanf(receipt, "%d %s", &num, &url); err != nil || num == 0 {
+		return block("could not parse PR receipt %q", receipt)
+	}
+	job.PR, job.PRURL = num, url
+	return nil
+}
+
+// prText fills the PR template with the reply agent; a plain body is the
+// fallback. The body always links the issue.
+func (e *Engine) prText(ctx context.Context, jc *jobCtx) (string, string) {
+	job, prof := jc.job, jc.prof
+	title := job.PRTitle
+	if title == "" {
+		title = strings.SplitN(job.CommitMsg, "\n", 2)[0]
+	}
+	if title == "" {
+		title = job.Title
+	}
+	tmpl := ""
+	if prof.PRTemplate != "" {
+		if b, err := os.ReadFile(filepath.Join(job.Worktree, prof.PRTemplate)); err == nil {
+			tmpl = string(b)
+		}
+	}
+	stat, _ := jc.gh.CommitsAhead(ctx, job.Worktree, "origin/"+prof.DefaultBranch)
+	body := job.Summary
+	var ans prAnswer
+	if _, err := e.agent(ctx, jc, "reply", agents.Task{Dir: job.Worktree, Prompt: prompts.PRBody(jc.issueRef(), jc.promptProfile(), tmpl, job.Summary, stat), Schema: prompts.PRBodySchema}, &ans); err == nil {
+		if strings.TrimSpace(ans.Title) != "" {
+			title = strings.TrimSpace(ans.Title)
+		}
+		if strings.TrimSpace(ans.Body) != "" {
+			body = ans.Body
+		}
+	} else {
+		job.Note(e.now(), "submit", "reply agent failed, using a plain PR body: %v", err)
+	}
+	if m := fixesRe.FindAllStringSubmatch(body, -1); !hasIssueRef(m, job.Issue) {
+		body = strings.TrimRight(body, "\n") + fmt.Sprintf("\n\nFixes #%d\n", job.Issue)
+	}
+	if len(title) > 200 {
+		title = title[:200]
+	}
+	return strings.TrimSpace(strings.ReplaceAll(title, "\n", " ")), body
+}
+
+func hasIssueRef(matches [][]string, issue int) bool {
+	for _, m := range matches {
+		if m[3] == fmt.Sprint(issue) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) done(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	if job.Worktree != "" && fileExists(job.Worktree) {
+		if dirty, err := jc.gh.Dirty(ctx, job.Worktree); err == nil && !dirty {
+			if err := jc.gh.WorktreeRemove(ctx, jc.checkout, job.Worktree); err != nil {
+				job.Note(e.now(), "done", "could not remove worktree: %v", err)
+			}
+		} else {
+			job.Note(e.now(), "done", "kept worktree %s: uncommitted changes", job.Worktree)
+		}
+	}
+	if job.Outcome == "" {
+		job.Outcome = "done"
+	}
+	job.Status = state.StatusDone
+	return nil
+}

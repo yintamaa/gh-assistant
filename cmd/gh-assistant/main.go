@@ -1,7 +1,8 @@
 // Command gh-assistant is Assistant for GitHub, an on-call agent for your
 // GitHub repos. It runs as a GitHub CLI extension: `gh assistant <command>`.
 //
-// Phase 1 provides read-only commands only; nothing writes to GitHub.
+// GitHub writes happen only in run, babysit, abandon and watch, behind
+// per-stage gates and the intent/read-back ledger in internal/pipeline.
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
@@ -24,7 +26,7 @@ var runner ghx.Runner
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = `Assistant for GitHub - an on-call agent for your GitHub repos (phase 1: read-only)
+const usage = `Assistant for GitHub - an on-call agent for your GitHub repos
 
 Usage:
   gh assistant [--config FILE] <command> [flags]
@@ -35,17 +37,28 @@ Commands:
   scan [--repo ID] [--json]      list candidate issues with exclusion reasons
        [--mark-seen] [--limit N]
   status [--json]                list jobs in $GH_ASSISTANT_HOME/jobs
-  run <repo>#<issue> --dry-run   print the job plan (non-dry-run is not implemented in phase 1)
+  run <owner/repo>#<issue>       drive the contribution pipeline for one issue
+      [--dry-run] [--yes] [--until STAGE]
+                                 stages: triage, claim, worktree, implement, review, submit, babysit, done
+  babysit [<repo>#<issue>]       one pass over open PRs: conflicts, failing checks, review comments
+  abandon <repo>#<issue> --reason TEXT
+                                 post "Abandon:" on a live claim and stop the job
+  watch [--once]                 scan for new issues and babysit open jobs until interrupted
   version                        print the version
 
 Environment:
   GH_ASSISTANT_HOME   data directory (default ~/.gh-assistant); config defaults to $GH_ASSISTANT_HOME/config.json
 
-Phase 1 never writes to GitHub: no comments, pushes, forks or pull requests.
+GitHub writes (claim and other comments, pushes to your fork, pull requests) happen only in
+run/babysit/abandon/watch, behind per-stage gates; claim and submit ask for confirmation by
+default. Every write is recorded before it is made and read back before it counts.
 `
 
 type app struct {
 	stdout, stderr io.Writer
+	stdin          io.Reader
+	interactive    bool
+	readbackDelay  time.Duration
 	configPath     string
 	home           string
 	client         *ghx.Client
@@ -61,7 +74,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	a := &app{stdout: stdout, stderr: stderr, home: config.Home(), client: ghx.NewClient(runner)}
+	a := &app{stdout: stdout, stderr: stderr, stdin: os.Stdin, interactive: interactiveStdin(), readbackDelay: 2 * time.Second,
+		home: config.Home(), client: ghx.NewClient(runner)}
 	global := flag.NewFlagSet("gh-assistant", flag.ContinueOnError)
 	global.SetOutput(stderr)
 	global.StringVar(&a.configPath, "config", "", "config file (default $GH_ASSISTANT_HOME/config.json)")
@@ -90,6 +104,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = a.status(rest)
 	case "run":
 		err = a.run(ctx, rest)
+	case "babysit":
+		err = a.babysit(ctx, rest)
+	case "abandon":
+		err = a.abandon(ctx, rest)
+	case "watch":
+		err = a.watch(ctx, rest)
 	case "version":
 		fmt.Fprintln(stdout, "gh-assistant", version)
 		return 0
@@ -218,6 +238,12 @@ func (a *app) identity(ctx context.Context, cfg *config.Loaded, online bool) ide
 	}
 	a.ident = id
 	return id
+}
+
+// interactiveStdin reports whether stdin is a terminal. Tests replace it.
+var interactiveStdin = func() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 func firstNonEmpty(values ...string) string {

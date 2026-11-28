@@ -1,11 +1,10 @@
 // Package plan builds a job plan for one issue: pinned Executions per role,
 // worktree, branch, rendered claim text, verify commands and PR template.
-// Building a plan has no side effects; executing one is phase 2.
+// Building a plan has no side effects; package pipeline executes it.
 package plan
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,9 +20,6 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/scan"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
-
-// ErrNotImplemented is returned by Execute in phase 1.
-var ErrNotImplemented = errors.New("run without --dry-run is not implemented in phase 1")
 
 // Target is "<repo>#<issue>".
 type Target struct {
@@ -108,20 +104,17 @@ type Inputs struct {
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
-// branchName is "assistant/<issue>-<ascii slug>".
-func branchName(issue int, title string) string {
+// BranchName is "fix/<issue>-<ascii slug>".
+func BranchName(issue int, title string) string {
 	slug := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(title), "-"), "-")
 	if len(slug) > 40 {
 		slug = strings.TrimRight(slug[:40], "-")
 	}
 	if slug == "" {
-		return fmt.Sprintf("assistant/%d", issue)
+		return fmt.Sprintf("fix/%d", issue)
 	}
-	return fmt.Sprintf("assistant/%d-%s", issue, slug)
+	return fmt.Sprintf("fix/%d-%s", issue, slug)
 }
-
-// activeStages hold a claim: from claim until the job is done.
-var activeStages = map[string]bool{"claim": true, "implement": true, "review": true, "submit": true, "babysit": true}
 
 // Build assembles the plan. It reads config, catalogs, local files and
 // (optionally) the issue; it writes nothing.
@@ -138,7 +131,7 @@ func Build(ctx context.Context, in Inputs, t Target) (*Plan, error) {
 	p := &Plan{Profile: prof, Checkout: checkout, ForkURL: prof.ForkURL(in.Login), Author: in.Author, ClaimLimit: in.Config.Config.Limits.ActiveClaimsPerRepo}
 	job := state.Job{
 		Schema: state.SchemaVersion, ID: state.JobID(t.Repo, t.Issue), Repo: t.Repo, Upstream: prof.Upstream, Issue: t.Issue,
-		Stage: "triage", Executions: map[string]agents.Execution{}, Fallbacks: map[string][]agents.Execution{},
+		Stage: "triage", Status: state.StatusActive, Executions: map[string]agents.Execution{}, Fallbacks: map[string][]agents.Execution{},
 		Worktree: prof.WorktreeDir(in.Config.Workdir(), t.Issue), Verify: prof.Verify, PRTemplate: prof.PRTemplate, CreatedAt: now, UpdatedAt: now,
 	}
 
@@ -158,7 +151,7 @@ func Build(ctx context.Context, in Inputs, t Target) (*Plan, error) {
 			}
 		}
 	}
-	job.Branch = branchName(t.Issue, job.Title)
+	job.Branch = BranchName(t.Issue, job.Title)
 
 	for _, role := range config.Roles {
 		refs := in.Config.Pools[role]
@@ -233,7 +226,7 @@ func Build(ctx context.Context, in Inputs, t Target) (*Plan, error) {
 		if j.ID == job.ID {
 			p.Existing = &j
 		}
-		if j.Repo == t.Repo && activeStages[j.Stage] {
+		if j.Repo == t.Repo && j.ID != job.ID && j.HoldsClaim() {
 			p.ActiveClaims++
 		}
 	}
@@ -305,38 +298,4 @@ func orNone(s string) string {
 		return "no PR template"
 	}
 	return s
-}
-
-// githubWriter is the only path through which gh-assistant may write to GitHub
-// (comments, pushes, pull requests). Phase 1 wires in phase1Writer, which
-// refuses every call; ghx additionally refuses write-capable gh/git commands.
-type githubWriter interface {
-	Comment(ctx context.Context, upstream string, issue int, body string) error
-	Push(ctx context.Context, worktree, remote, branch string) error
-	OpenPR(ctx context.Context, upstream, head, base, title, body string) (int, error)
-}
-
-// phase1Writer refuses all GitHub writes.
-type phase1Writer struct{}
-
-func (phase1Writer) Comment(context.Context, string, int, string) error {
-	return fmt.Errorf("comment: %w", ghx.ErrWriteRefused)
-}
-
-func (phase1Writer) Push(context.Context, string, string, string) error {
-	return fmt.Errorf("push: %w", ghx.ErrWriteRefused)
-}
-
-func (phase1Writer) OpenPR(context.Context, string, string, string, string, string) (int, error) {
-	return 0, fmt.Errorf("open PR: %w", ghx.ErrWriteRefused)
-}
-
-// writer returns the GitHub writer for this build. Phase 2 replaces it with
-// a real implementation behind intent/receipt records (design §6).
-func writer() githubWriter { return phase1Writer{} }
-
-// Execute runs a plan. Phase 1 stops before any stage; any stage added later
-// must write through writer(), which refuses in this build.
-func Execute(_ context.Context, _ *Plan) error {
-	return ErrNotImplemented
 }

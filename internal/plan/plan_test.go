@@ -109,7 +109,7 @@ func TestBuildDryRunPlan(t *testing.T) {
 	}
 	cfg := loadConfig(t, checkout)
 	store := state.Store{Dir: filepath.Join(root, "home")}
-	busy := state.Job{ID: "persona-7", Repo: "persona", Issue: 7, Stage: "implement"}
+	busy := state.Job{ID: "persona-7", Repo: "persona", Issue: 7, Stage: "implement", Claim: &state.ClaimState{PostedAt: time.Now()}}
 	if err := store.Save(&busy, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestBuildDryRunPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := p.Job
-	if j.Worktree != filepath.Join(root, "persona-42") || j.Branch != "assistant/42-hub-reconnect-drops-node" {
+	if j.Worktree != filepath.Join(root, "persona-42") || j.Branch != "fix/42-hub-reconnect-drops-node" {
 		t.Fatalf("worktree=%s branch=%s", j.Worktree, j.Branch)
 	}
 	// claude is unavailable: implement pins the codex fallback, reply has nothing.
@@ -142,7 +142,7 @@ func TestBuildDryRunPlan(t *testing.T) {
 	if _, ok := j.Executions["reply"]; ok {
 		t.Fatal("reply pinned to an unavailable agent")
 	}
-	wantClaim := "Claim: Hub: reconnect drops node!\nPlan: <written by the triage agent>\nETA: <estimated by the triage agent>\nAgent: yes (mac-1 / assistant/42-hub-reconnect-drops-node)"
+	wantClaim := "Claim: Hub: reconnect drops node!\nPlan: <written by the triage agent>\nETA: <estimated by the triage agent>\nAgent: yes (mac-1 / fix/42-hub-reconnect-drops-node)"
 	if j.ClaimText != wantClaim {
 		t.Fatalf("claim=%q", j.ClaimText)
 	}
@@ -158,9 +158,6 @@ func TestBuildDryRunPlan(t *testing.T) {
 	if after := snapshot(t, root); after != before {
 		t.Fatalf("dry-run plan changed files:\nbefore %s\nafter  %s", before, after)
 	}
-	if err := Execute(context.Background(), p); !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("Execute err=%v", err)
-	}
 }
 
 func TestBuildWithoutIssueReader(t *testing.T) {
@@ -172,22 +169,8 @@ func TestBuildWithoutIssueReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Job.Branch != "assistant/5" || !strings.HasPrefix(p.Job.ClaimText, "Claim: <issue title>") || p.Job.PRTemplate != "" {
+	if p.Job.Branch != "fix/5" || !strings.HasPrefix(p.Job.ClaimText, "Claim: <issue title>") || p.Job.PRTemplate != "" {
 		t.Fatalf("%+v", p.Job)
-	}
-}
-
-func TestPhase1WriterRefusesEverything(t *testing.T) {
-	w := writer()
-	ctx := context.Background()
-	if err := w.Comment(ctx, "o/r", 1, "Claim: x"); !errors.Is(err, ghx.ErrWriteRefused) {
-		t.Fatalf("comment err=%v", err)
-	}
-	if err := w.Push(ctx, "/tmp", "fork", "b"); !errors.Is(err, ghx.ErrWriteRefused) {
-		t.Fatalf("push err=%v", err)
-	}
-	if _, err := w.OpenPR(ctx, "o/r", "fork:b", "main", "t", "b"); !errors.Is(err, ghx.ErrWriteRefused) {
-		t.Fatalf("pr err=%v", err)
 	}
 }
 

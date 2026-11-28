@@ -1,0 +1,285 @@
+// Package pipeline drives a job through its stages: triage, claim,
+// worktree, implement, review, submit, babysit and done. Every stage is
+// resumable from the job file, every stage has a human gate, and every
+// GitHub write goes through githubWriter with an intent record and a
+// read-back (see write.go).
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/config"
+	"github.com/yintamaa/gh-assistant/internal/ghx"
+	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/state"
+)
+
+// Identity is who commits and comments are attributed to.
+type Identity struct {
+	Login string
+	Name  string
+	Email string
+}
+
+// Engine runs jobs.
+type Engine struct {
+	Cfg      *config.Loaded
+	Store    state.Store
+	Runner   ghx.Runner // nil runs real processes
+	Agents   *agents.Runner
+	Identity Identity
+	Machine  string
+	// Confirm answers a confirm gate. Nil means "not approved".
+	Confirm func(job *state.Job, stage, summary string) bool
+	// Until stops after this stage completes ("" runs to the end).
+	Until string
+	Out   io.Writer
+	Now   func() time.Time
+	// AllowWrites enables GitHub writes. Without it the writer refuses
+	// every call, whatever the gates say.
+	AllowWrites bool
+	// ReadbackDelay is the pause between read-back attempts.
+	ReadbackDelay time.Duration
+	// Timeouts for agent calls and verify commands.
+	AgentTimeout  time.Duration
+	VerifyTimeout time.Duration
+}
+
+// blockError stops the job for a human.
+type blockError struct{ reason string }
+
+func (e blockError) Error() string { return e.reason }
+
+func block(format string, args ...any) error { return blockError{fmt.Sprintf(format, args...)} }
+
+// waitError pauses the job until a later run (gate, limit).
+type waitError struct{ reason string }
+
+func (e waitError) Error() string { return e.reason }
+
+func wait(format string, args ...any) error { return waitError{fmt.Sprintf(format, args...)} }
+
+// discardError ends the job without doing it.
+type discardError struct{ reason string }
+
+func (e discardError) Error() string { return e.reason }
+
+func discard(format string, args ...any) error { return discardError{fmt.Sprintf(format, args...)} }
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Engine) printf(format string, args ...any) {
+	if e.Out != nil {
+		fmt.Fprintf(e.Out, format+"\n", args...)
+	}
+}
+
+func (e *Engine) save(job *state.Job) error {
+	return e.Store.Save(job, e.now())
+}
+
+// jobCtx bundles what every stage needs for one job.
+type jobCtx struct {
+	job  *state.Job
+	prof profiles.Profile
+	// gh runs reads and local git operations; it can never write to GitHub.
+	gh *ghx.Client
+	// w is the only GitHub writer.
+	w githubWriter
+	// checkout is the local clone of the upstream.
+	checkout string
+}
+
+func (e *Engine) policy(prof profiles.Profile, writes bool) ghx.Policy {
+	return ghx.Policy{
+		LocalGit:       true,
+		GitHubWrites:   writes,
+		ForkRemote:     prof.ForkRemote,
+		Protected:      []string{prof.DefaultBranch},
+		AllowForcePush: prof.ForcePush,
+	}
+}
+
+func (e *Engine) jobContext(job *state.Job) (*jobCtx, error) {
+	prof, ok := e.Cfg.Profiles[job.Repo]
+	if !ok {
+		return nil, fmt.Errorf("job %s: no profile %q in the config", job.ID, job.Repo)
+	}
+	jc := &jobCtx{job: job, prof: prof, gh: ghx.NewGuardedClient(e.Runner, e.policy(prof, false)), checkout: prof.CheckoutDir(e.Cfg.Workdir())}
+	if e.AllowWrites {
+		jc.w = ghx.NewGuardedClient(e.Runner, e.policy(prof, true))
+	} else {
+		jc.w = refusingWriter{}
+	}
+	return jc, nil
+}
+
+func (e *Engine) logDir(job *state.Job) string {
+	return filepath.Join(e.Store.Dir, "logs", job.ID)
+}
+
+// skippable stages can be turned off without stopping the pipeline.
+var skippable = map[string]bool{"claim": true}
+
+func nextStage(stage string) string {
+	for i, s := range state.Stages {
+		if s == stage && i+1 < len(state.Stages) {
+			return state.Stages[i+1]
+		}
+	}
+	return "done"
+}
+
+// Run drives job from its current stage until it finishes, blocks, waits
+// for a gate, reaches Until, or (in babysit) completes one pass.
+func (e *Engine) Run(ctx context.Context, job *state.Job) error {
+	jc, err := e.jobContext(job)
+	if err != nil {
+		return err
+	}
+	if job.Status == state.StatusBlocked || job.Status == state.StatusWaiting || job.Status == "" {
+		if job.Status != "" && job.Status != state.StatusActive {
+			job.Note(e.now(), job.Stage, "resumed (was %s: %s)", job.Status, job.Reason)
+		}
+		job.Status, job.Reason = state.StatusActive, ""
+	}
+	if e.Agents != nil {
+		e.Agents.LogDir = e.logDir(job)
+	}
+	for !job.Terminal() {
+		stage := job.Stage
+		if err := e.maintainClaim(ctx, jc); err != nil {
+			return e.settle(job, stage, err)
+		}
+		switch e.Cfg.GateFor(stage) {
+		case config.GateOff:
+			if skippable[stage] {
+				job.Note(e.now(), stage, "skipped (gate off)")
+				job.Stage = nextStage(stage)
+				if err := e.save(job); err != nil {
+					return err
+				}
+				continue
+			}
+			return e.settle(job, stage, wait("stage %s is turned off in gates", stage))
+		case config.GateConfirm:
+			if e.Confirm == nil || !e.Confirm(job, stage, e.summary(jc, stage)) {
+				return e.settle(job, stage, wait("waiting for confirmation of %s (re-run with --yes to approve)", stage))
+			}
+		}
+		e.printf("%s: %s", job.ID, stage)
+		err := e.runStage(ctx, jc, stage)
+		if err != nil {
+			return e.settle(job, stage, err)
+		}
+		if err := e.save(job); err != nil {
+			return err
+		}
+		if stage == e.Until || job.Stage == stage {
+			return nil
+		}
+	}
+	return nil
+}
+
+// settle records how a stage ended. Block, wait and discard are expected
+// outcomes and return nil; other errors leave the job active at the same
+// stage so the next run retries it.
+func (e *Engine) settle(job *state.Job, stage string, err error) error {
+	var b blockError
+	var w waitError
+	var d discardError
+	switch {
+	case errors.As(err, &b):
+		job.Status, job.Reason = state.StatusBlocked, b.reason
+	case errors.As(err, &w):
+		job.Status, job.Reason = state.StatusWaiting, w.reason
+	case errors.As(err, &d):
+		job.Status, job.Reason = state.StatusDiscarded, d.reason
+	default:
+		job.Note(e.now(), stage, "error: %v", err)
+		if serr := e.save(job); serr != nil {
+			return errors.Join(err, serr)
+		}
+		return err
+	}
+	job.Note(e.now(), stage, "%s: %s", job.Status, job.Reason)
+	e.printf("%s: %s at %s: %s", job.ID, job.Status, stage, job.Reason)
+	return e.save(job)
+}
+
+func (e *Engine) runStage(ctx context.Context, jc *jobCtx, stage string) error {
+	switch stage {
+	case "triage":
+		return e.triage(ctx, jc)
+	case "claim":
+		return e.claim(ctx, jc)
+	case "worktree":
+		return e.worktree(ctx, jc)
+	case "implement":
+		return e.implement(ctx, jc)
+	case "review":
+		return e.review(ctx, jc)
+	case "submit":
+		return e.submit(ctx, jc)
+	case "babysit":
+		return e.babysit(ctx, jc)
+	case "done":
+		return e.done(ctx, jc)
+	}
+	return fmt.Errorf("unknown stage %q", stage)
+}
+
+// summary describes what a confirm gate is approving.
+func (e *Engine) summary(jc *jobCtx, stage string) string {
+	job := jc.job
+	switch stage {
+	case "claim":
+		text, err := e.claimText(jc)
+		if err != nil {
+			return "post a claim comment (could not render: " + err.Error() + ")"
+		}
+		return fmt.Sprintf("post this claim comment on %s#%d:\n\n%s", job.Upstream, job.Issue, text)
+	case "submit":
+		return fmt.Sprintf("merge origin/%s, re-run verify, push %s to %s and open a PR on %s titled %q",
+			jc.prof.DefaultBranch, job.Branch, jc.prof.ForkRemote, job.Upstream, job.PRTitle)
+	case "babysit":
+		return "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push and comment)"
+	}
+	return "run stage " + stage
+}
+
+// Abandon gives up on a job: posts "Abandon:" if a claim is live, and marks
+// the job abandoned. The worktree is kept.
+func (e *Engine) Abandon(ctx context.Context, job *state.Job, reason string) error {
+	jc, err := e.jobContext(job)
+	if err != nil {
+		return err
+	}
+	if job.HoldsClaim() && jc.prof.Claim.Mode != profiles.ClaimNone {
+		body := "Abandon: " + reason
+		if _, err := e.comment(ctx, jc, "abandon", job.Issue, body, false); err != nil {
+			return e.settle(job, job.Stage, err)
+		}
+	}
+	job.Status, job.Reason, job.Outcome = state.StatusAbandoned, reason, "abandoned"
+	job.Note(e.now(), job.Stage, "abandoned: %s", reason)
+	return e.save(job)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

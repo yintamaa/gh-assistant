@@ -1,0 +1,137 @@
+package pipeline
+
+import (
+	"context"
+	"time"
+
+	"github.com/yintamaa/gh-assistant/internal/ghx"
+	"github.com/yintamaa/gh-assistant/internal/scan"
+	"github.com/yintamaa/gh-assistant/internal/state"
+)
+
+// WatchOptions tune Watch.
+type WatchOptions struct {
+	// Once runs one scan and one babysit pass, then returns.
+	Once bool
+	// NewJob creates (and pins agents for) a job; used when watch.autoRun
+	// is set.
+	NewJob func(ctx context.Context, repo string, issue int) (*state.Job, error)
+}
+
+// Watch scans bound repositories for new issues and babysits open jobs until
+// ctx is cancelled.
+func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
+	w := e.Cfg.Config.Watch
+	scanEvery := time.Duration(w.ScanSeconds) * time.Second
+	if scanEvery <= 0 {
+		scanEvery = 90 * time.Second
+	}
+	babysitEvery := time.Duration(w.BabysitSeconds) * time.Second
+	if babysitEvery <= 0 {
+		babysitEvery = time.Hour
+	}
+	var lastScan, lastBabysit time.Time
+	for {
+		now := time.Now()
+		if lastScan.IsZero() || now.Sub(lastScan) >= scanEvery {
+			lastScan = now
+			e.scanOnce(ctx, opt)
+		}
+		if lastBabysit.IsZero() || now.Sub(lastBabysit) >= babysitEvery {
+			lastBabysit = now
+			e.babysitOnce(ctx)
+		}
+		if opt.Once {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func (e *Engine) scanOnce(ctx context.Context, opt WatchOptions) {
+	reader := ghx.NewClient(e.Runner)
+	jobs, _ := e.Store.List()
+	have := map[string]bool{}
+	for _, j := range jobs {
+		have[j.ID] = true
+	}
+	limit := e.Cfg.Config.Limits.ScanIssues
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	grace := time.Duration(e.Cfg.Config.Watch.GraceSeconds) * time.Second
+	for _, repo := range e.Cfg.Config.Repos {
+		prof := e.Cfg.Profiles[repo]
+		issues, err := reader.OpenIssues(ctx, prof.Upstream, limit)
+		if err != nil {
+			e.printf("watch: scan %s: %v", repo, err)
+			continue
+		}
+		seen, _ := e.Store.LoadSeen(repo)
+		cands := scan.Run(repo, prof, issues, seen, scan.Options{Now: e.now(), Self: e.Identity.Login, Grace: grace})
+		var reported []scan.Candidate
+		for _, c := range cands {
+			if !c.Eligible() || c.Seen || have[state.JobID(repo, c.Number)] {
+				continue
+			}
+			reported = append(reported, c)
+			e.printf("watch: new candidate %s#%d (score %d): %s", prof.Upstream, c.Number, c.Score, c.Title)
+			if e.Cfg.Config.Watch.AutoRun && opt.NewJob != nil {
+				job, err := opt.NewJob(ctx, repo, c.Number)
+				if err != nil {
+					e.printf("watch: create job for #%d: %v", c.Number, err)
+					continue
+				}
+				if err := e.Run(ctx, job); err != nil {
+					e.printf("watch: %s: %v", job.ID, err)
+				}
+			}
+		}
+		if len(reported) > 0 {
+			scan.MarkSeen(&seen, reported)
+			if err := e.Store.SaveSeen(seen); err != nil {
+				e.printf("watch: save seen state: %v", err)
+			}
+		}
+	}
+}
+
+// babysitOnce runs a babysit pass on open PRs and renews live claims.
+func (e *Engine) babysitOnce(ctx context.Context) {
+	jobs, errs := e.Store.List()
+	for _, err := range errs {
+		e.printf("watch: %v", err)
+	}
+	for i := range jobs {
+		job := &jobs[i]
+		if job.Terminal() || job.Status == state.StatusBlocked {
+			continue
+		}
+		var err error
+		switch {
+		case job.Stage == "babysit" || job.Stage == "done":
+			err = e.Run(ctx, job)
+		case job.HoldsClaim():
+			err = e.Maintain(ctx, job)
+		}
+		if err != nil {
+			e.printf("watch: %s: %v", job.ID, err)
+		}
+	}
+}
+
+// Maintain renews a job's claim if it is due, without running any stage.
+func (e *Engine) Maintain(ctx context.Context, job *state.Job) error {
+	jc, err := e.jobContext(job)
+	if err != nil {
+		return err
+	}
+	if err := e.maintainClaim(ctx, jc); err != nil {
+		return e.settle(job, job.Stage, err)
+	}
+	return nil
+}

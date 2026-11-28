@@ -14,6 +14,8 @@ import (
 func (a *app) run(ctx context.Context, args []string) error {
 	fs := a.newFlags("run")
 	dryRun := fs.Bool("dry-run", false, "print the plan without side effects")
+	yes := fs.Bool("yes", false, "approve confirm gates (claim, submit) non-interactively")
+	until := fs.String("until", "", "stop after this stage (triage, claim, worktree, implement, review, submit, babysit)")
 	asJSON := fs.Bool("json", false, "print the plan as JSON")
 	offline := fs.Bool("offline", false, "do not read the issue from GitHub")
 	timeout := fs.Duration("timeout", agents.DefaultCatalogTimeout, "per-provider catalog timeout")
@@ -22,15 +24,14 @@ func (a *app) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return usageError{"usage: gh assistant run <repo>#<issue> --dry-run"}
+		return usageError{"usage: gh assistant run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]"}
 	}
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return err
 	}
 	if !*dryRun {
-		// Stop before resolving agents or reading GitHub.
-		return plan.Execute(ctx, nil)
+		return a.runPipeline(ctx, cfg, pos[0], *yes, *until)
 	}
 	target, err := plan.ParseTarget(pos[0], cfg.Profiles)
 	if err != nil {
@@ -65,7 +66,7 @@ func (a *app) printPlan(p *plan.Plan) {
 	if j.Title != "" {
 		fmt.Fprintf(w, "  %s", j.Title)
 	}
-	fmt.Fprintln(w, "\n(no side effects: nothing is written locally or to GitHub)")
+	fmt.Fprintln(w, "\n(no side effects: nothing is written locally or to GitHub; run without --dry-run to execute)")
 	fmt.Fprintln(w, "\nAgents (pinned at queue time):")
 	for _, rp := range p.Roles {
 		pinned := "NONE AVAILABLE"
