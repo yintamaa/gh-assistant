@@ -150,6 +150,21 @@ func marker(jobID, intentID string) string {
 	return fmt.Sprintf("<!-- gh-assistant job=%s intent=%s -->", jobID, intentID)
 }
 
+// findMarked looks for our comment carrying the marker for intent id.
+func (e *Engine) findMarked(ctx context.Context, jc *jobCtx, id string, number int) (string, bool, error) {
+	mark := marker(jc.job.ID, id)
+	comments, err := jc.gh.IssueComments(ctx, jc.job.Upstream, number)
+	if err != nil {
+		return "", false, err
+	}
+	for _, c := range comments {
+		if strings.Contains(c.Body, mark) && (e.Identity.Login == "" || strings.EqualFold(c.User.Login, e.Identity.Login)) {
+			return c.URL, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // comment posts body (plus the marker) on an issue or PR, once.
 func (e *Engine) comment(ctx context.Context, jc *jobCtx, id string, number int, body string, pr bool) (string, error) {
 	job := jc.job
@@ -162,16 +177,7 @@ func (e *Engine) comment(ctx context.Context, jc *jobCtx, id string, number int,
 	return e.write(ctx, job, writeOp{
 		id: id, kind: kind, target: fmt.Sprintf("%s#%d", job.Upstream, number),
 		readback: func(ctx context.Context) (string, bool, error) {
-			comments, err := jc.gh.IssueComments(ctx, job.Upstream, number)
-			if err != nil {
-				return "", false, err
-			}
-			for _, c := range comments {
-				if strings.Contains(c.Body, mark) && (e.Identity.Login == "" || strings.EqualFold(c.User.Login, e.Identity.Login)) {
-					return c.URL, true, nil
-				}
-			}
-			return "", false, nil
+			return e.findMarked(ctx, jc, id, number)
 		},
 		perform: func(ctx context.Context) (string, error) {
 			if pr {

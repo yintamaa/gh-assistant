@@ -184,7 +184,17 @@ func (e *Engine) claim(ctx context.Context, jc *jobCtx) error {
 		job.Stage = "worktree"
 		return nil
 	}
-	if job.Intent("claim") == nil || job.Intent("claim").State != state.IntentDone {
+	recheck := job.Intent("claim") == nil
+	if in := job.Intent("claim"); in != nil && in.State == state.IntentPending {
+		// An earlier attempt may or may not have posted the claim: re-check
+		// only if it is not on the issue.
+		_, found, err := e.findMarked(ctx, jc, "claim", job.Issue)
+		if err != nil {
+			return err
+		}
+		recheck = !found
+	}
+	if recheck {
 		// Right before posting: nobody else claimed it or opened a PR, and we
 		// are under the per-repo claim limit.
 		_, excluded, err := e.filters(ctx, jc)
