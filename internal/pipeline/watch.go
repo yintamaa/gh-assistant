@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"os"
+	"sync"
 	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/ghx"
@@ -23,11 +25,47 @@ type WatchOptions struct {
 	afterJob func()
 	// failures counts errors in the current pass.
 	failures int
+	// status is the heartbeat file other processes (the console) read.
+	status *watchStatus
 }
 
 func (o *WatchOptions) fail(e *Engine, format string, args ...any) {
 	o.failures++
 	e.printf(format, args...)
+	if o.status != nil {
+		msg := fmt.Sprintf(format, args...)
+		o.status.update(func(st *state.WatchStatus) {
+			st.Errors = append(st.Errors, state.WatchError{At: e.now(), Message: msg})
+			if len(st.Errors) > maxWatchErrors {
+				st.Errors = st.Errors[len(st.Errors)-maxWatchErrors:]
+			}
+		})
+	}
+}
+
+// Bounds for the watch status file.
+const (
+	maxWatchErrors     = 20
+	maxWatchCandidates = 30 // per repository
+)
+
+// watchStatus keeps <home>/watch.json current: a heartbeat while watch
+// runs, its last passes and what the last scan found. Write failures are
+// ignored: the file is informational.
+type watchStatus struct {
+	mu    sync.Mutex
+	store state.Store
+	st    state.WatchStatus
+}
+
+func (w *watchStatus) update(fn func(*state.WatchStatus)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if fn != nil {
+		fn(&w.st)
+	}
+	w.st.HeartbeatAt = time.Now().UTC()
+	_ = w.store.SaveWatch(w.st)
 }
 
 // Watch scans bound repositories for new issues and babysits open jobs until
@@ -42,11 +80,35 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 	if babysitEvery <= 0 {
 		babysitEvery = time.Hour
 	}
+	status := &watchStatus{store: e.Store, st: state.WatchStatus{
+		PID: os.Getpid(), StartedAt: time.Now().UTC(), Repos: e.Cfg.Config.Repos,
+		ScanSeconds: int(scanEvery / time.Second), BabysitSeconds: int(babysitEvery / time.Second), AutoRun: w.AutoRun,
+	}}
+	opt.status = status
+	status.update(nil)
+	beat := make(chan struct{})
+	go func() {
+		t := time.NewTicker(state.WatchHeartbeat)
+		defer t.Stop()
+		for {
+			select {
+			case <-beat:
+				return
+			case <-t.C:
+				status.update(nil)
+			}
+		}
+	}()
+	defer func() {
+		close(beat)
+		status.update(func(st *state.WatchStatus) { st.StoppedAt = time.Now().UTC() })
+	}()
 	var lastScan, lastBabysit time.Time
 	babysitIfDue := func() {
 		if now := time.Now(); lastBabysit.IsZero() || now.Sub(lastBabysit) >= babysitEvery {
 			lastBabysit = now
 			e.babysitOnce(ctx, &opt)
+			status.update(func(st *state.WatchStatus) { st.LastBabysit = now.UTC() })
 		}
 	}
 	opt.afterJob = babysitIfDue
@@ -55,6 +117,7 @@ func (e *Engine) Watch(ctx context.Context, opt WatchOptions) error {
 		if now := time.Now(); lastScan.IsZero() || now.Sub(lastScan) >= scanEvery {
 			lastScan = now
 			e.scanOnce(ctx, &opt)
+			status.update(func(st *state.WatchStatus) { st.LastScan = now.UTC() })
 		}
 		babysitIfDue()
 		if opt.Once {
@@ -97,6 +160,24 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 		}
 		cands := scan.Run(repo, prof, issues, seen, scan.Options{Now: e.now(), Self: e.Identity.Login, Grace: grace})
 		var reported []scan.Candidate
+		record := make([]state.WatchCandidate, 0, len(cands))
+		for _, c := range cands {
+			wc := state.WatchCandidate{Repo: repo, Number: c.Number, Title: c.Title, URL: c.URL, Score: c.Score, Excluded: c.Excluded, Seen: c.Seen}
+			if have[state.JobID(repo, c.Number)] {
+				wc.Job = state.JobID(repo, c.Number)
+			}
+			record = append(record, wc)
+		}
+		setAction := func(number int, action, job string) {
+			for i := range record {
+				if record[i].Number == number {
+					record[i].Action = action
+					if job != "" {
+						record[i].Job = job
+					}
+				}
+			}
+		}
 		for _, c := range cands {
 			if !c.Eligible() || c.Seen || have[state.JobID(repo, c.Number)] {
 				continue
@@ -107,8 +188,10 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				if err != nil {
 					// Not marked seen: the next scan retries it.
 					opt.fail(e, "watch: create job for #%d: %v", c.Number, err)
+					setAction(c.Number, "failed", "")
 					continue
 				}
+				setAction(c.Number, "started", job.ID)
 				reported = append(reported, c)
 				if err := e.Run(ctx, job); err != nil {
 					opt.fail(e, "watch: %s: %v", job.ID, err)
@@ -118,7 +201,22 @@ func (e *Engine) scanOnce(ctx context.Context, opt *WatchOptions) {
 				}
 				continue
 			}
+			setAction(c.Number, "reported", "")
 			reported = append(reported, c)
+		}
+		if opt.status != nil {
+			if len(record) > maxWatchCandidates {
+				record = record[:maxWatchCandidates]
+			}
+			opt.status.update(func(st *state.WatchStatus) {
+				kept := st.Candidates[:0]
+				for _, old := range st.Candidates {
+					if old.Repo != repo {
+						kept = append(kept, old)
+					}
+				}
+				st.Candidates = append(kept, record...)
+			})
 		}
 		if len(reported) > 0 {
 			scan.MarkSeen(&seen, reported)
