@@ -14,7 +14,6 @@ import (
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
-	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
 // Roles are the agent roles, in pipeline order.
@@ -266,13 +265,14 @@ func Parse(data []byte) (*Loaded, error) {
 // missing), adds its ID to repos, validates the result and writes it
 // atomically. Other settings are preserved.
 func AddProfile(path string, p profiles.Profile) error {
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	cfg, err := decode(data)
-	if err != nil {
-		return err
+	_, err := Update(path, AnyVersion, func(cfg *Config) error { return AddProfileTo(cfg, p) })
+	return err
+}
+
+// AddProfileTo stores p in cfg and lists it in repos.
+func AddProfileTo(cfg *Config, p profiles.Profile) error {
+	if _, ok := cfg.Profiles[p.ID]; ok {
+		return fmt.Errorf("profile %q already exists", p.ID)
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {
@@ -293,14 +293,7 @@ func AddProfile(path string, p profiles.Profile) error {
 	if !listed {
 		cfg.Repos = append(cfg.Repos, p.ID)
 	}
-	out, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	if _, err := Parse(out); err != nil {
-		return err
-	}
-	return state.AtomicWrite(path, append(out, '\n'), 0o600)
+	return nil
 }
 
 func hasErrFor(errs []string, role string) bool {
