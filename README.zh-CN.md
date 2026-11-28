@@ -6,7 +6,7 @@
 
 [English](README.md) · [设计文档](docs/design.zh-CN.md)
 
-> 状态：**Phase 1，只读。** 这一版不会向 GitHub 写入任何东西，见[安全](#安全)。
+> 状态：**Phase 2（未发布）。** 贡献流水线（第 a 层）已能端到端运行，每个阶段都有闸门；认领和提交在写入前会先征求确认。v0.1.0 是只读的 Phase 1。见[安全](#安全)。
 
 ## 为什么
 
@@ -21,7 +21,7 @@
 
 | 层 | 做什么 | 状态 |
 |---|---|---|
-| (a) 给别人的仓库做贡献 | 扫描、判断、认领、实现、独立评审、开 PR、跟进到合并 | 扫描、计划（`run --dry-run`）和 agent 解析已完成；写操作步骤在路线图上 |
+| (a) 给别人的仓库做贡献 | 扫描、判断、认领、实现、独立评审、开 PR、跟进到合并 | 已实现（`run`、`babysit`、`watch`） |
 | (b) 自己仓库的合并闸门 | 基于证据的评审（P0–P3 问题分级）、变异检查、merge-tree 验证，闸门全过才合并 | 路线图 |
 | (c) CI 值班 | 把失败分成"改动引起"和"无关抖动"；能修就修，否则开跟踪 issue 并请求重跑；冲突时合并默认分支解决 | 路线图 |
 | (d) Issue 整理 | 去重、请报告者给复现、开后续 issue | 路线图 |
@@ -49,7 +49,10 @@ gh assistant agents                              # 有哪些 agent CLI 和模型
 gh assistant bind owner/repo                     # 从仓库文档起草 profile（只打印）
 gh assistant bind owner/repo --write             # 保存到 ~/.gh-assistant/config.json
 gh assistant scan --repo repo                    # 候选 issue，以及每个被排除的原因
-gh assistant run repo#123 --dry-run              # 完整的 Job 计划，没有副作用
+gh assistant run owner/repo#123 --dry-run        # 完整的 Job 计划，没有副作用
+gh assistant run owner/repo#123                  # 执行；认领前和开 PR 前会先征求确认
+gh assistant babysit                             # 对打开的 PR 跑一轮（CI、冲突、评审意见）
+gh assistant watch                               # 持续扫描与跟进，直到 Ctrl-C
 gh assistant status                              # 磁盘上的 Job
 ```
 
@@ -59,9 +62,27 @@ gh assistant status                              # 磁盘上的 Job
 |---|---|
 | `agents [--json] [--timeout 20s]` | 检测 `codex` 和 `claude`（Claude Code），限时读取每个 CLI 的实时模型目录（某个 CLI 失败只报告、不中断），解析每个角色的池并标出不可用条目。 |
 | `bind <owner/repo> [--write] [--id ID] [--json]` | 起草 profile，并给出每个字段的依据。默认只打印；`--write` 写入本地配置。没有 fork 时打印将会执行的 `gh repo fork` 命令，但不执行。 |
-| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | 列出 open issue 并做硬过滤：有效的 `Claim:`/`Take over:` 评论（`Abandon:` 视为释放，过期认领会注明）、同仓库关联的 open PR、assignee、RFC/设计讨论、"等待报告者"类标签；其余按 profile 的路径、关键词和维护者开的 follow-up 打分。`--mark-seen` 才把本次结果记到 `seen/<repo>.json`。 |
+| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | 列出 open issue 并做硬过滤：任何提到认领或接手的评论（`claim`、`claiming`、`take over`、`I'll take this`；`Abandon:` 视为释放，过期认领会注明）、同仓库关联的 open 或已合并 PR（关闭引用、交叉引用、connected 事件）、assignee、RFC/设计讨论、"等待报告者"类标签；其余按 profile 的路径、关键词和维护者开的 follow-up 打分。`--mark-seen` 才把本次结果记到 `seen/<repo>.json`。 |
 | `status [--json]` | 列出 `jobs/*.json`（原子写、带 schema 版本）。 |
-| `run <repo>#<issue> --dry-run [--json] [--offline]` | 生成 Job 计划：每个角色固定的 agent 与后备、checkout 与 worktree、分支、按 profile 渲染的认领文本、验证命令、PR 模板、fork remote 核对、认领数上限。不带 `--dry-run` 时返回 "not implemented in phase 1"。 |
+| `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
+| `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
+| `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
+| `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略不到 `watch.graceSeconds` 的新 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job。 |
+
+### 流水线阶段
+
+| 阶段 | 做什么 | 默认闸门 |
+|---|---|---|
+| triage | 重新检查扫描过滤条件，克隆或拉取 checkout，让 triage agent 给出 `fit`、`reason`、`location`、`size`、`plan`、`eta`；不合适就带着原因丢弃。 | auto |
+| claim | 发之前再查一次是否已有他人认领或关联 PR，遵守 `activeClaimsPerRepo`；按 profile 模板发认领评论，PR 开出前每 `renewHours` 续期。 | **confirm** |
+| worktree | 从上游默认分支建 `<checkout>-<issue>`，分支 `fix/<issue>-<slug>`，并设置仓库级提交身份。 | auto |
+| implement | implement agent 先写会失败的测试再修复；运行 profile 的验证命令；提交改动。 | auto |
+| review | 由另一个 agent 评审（codex 评审者用 `codex review --base <默认分支>`）；P0–P2 问题交回 implement，最多 `reviewRounds` 轮，超过就停下交给你。 | auto |
+| submit | 合并最新默认分支（只有 profile 要求才 rebase），重跑验证，推到你的 fork，按模板开 PR 并带 `Fixes #N`，需要但无权添加的标签请维护者加。 | **confirm** |
+| babysit | 见上面的 `babysit`；要求重新设计、拆分或关闭时停下交给你。 | auto |
+| done | 清理 worktree，记录结果。 | auto |
+
+Job 会停在 `waiting`（闸门或限额）、`blocked`（需要你处理，`status` 会显示原因）、`discarded` 或 `done`；再次运行会从记录的阶段继续。
 
 全局参数 `--config FILE`。数据目录为 `$GH_ASSISTANT_HOME`，默认 `~/.gh-assistant`。
 
@@ -79,6 +100,8 @@ gh assistant status                              # 磁盘上的 Job
   },
   "workdir": "~/src",
   "limits": { "activeClaimsPerRepo": 2, "reviewRounds": 6, "scanIssues": 100 },
+  "gates": { "claim": "confirm", "submit": "confirm" },
+  "watch": { "scanSeconds": 90, "graceSeconds": 60, "babysitSeconds": 3600, "autoRun": false },
   "repos": ["example-repo"],
   "profiles": {
     "example-repo": { "upstream": "example-org/example-repo", "verify": ["make test"] }
@@ -90,25 +113,26 @@ gh assistant status                              # 磁盘上的 Job
 - **评审独立。** `review` 与 `implement` 池完全相同时会告警（自己审自己）；确实要这样就设 `"allowSameReviewPool": true`。
 - **身份**在运行时推出：登录名来自 `gh api user`，姓名和邮箱来自 `git config`，邮箱缺省时用 `<id>+<login>@users.noreply.github.com`。可以用 `"identity": {"github": "your-github-login", "name": "...", "email": "..."}` 覆盖。
 - **工作目录。** checkout 默认放在 `<workdir>/<owner>/<repo>`，每个 issue 的 worktree 为 `<workdir>/<owner>/<repo>-<issue>`；profile 的 `checkout` 可以覆盖。
+- **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
 - **Profile。** 没有内置仓库。profile 从安全默认值开始（不发认领评论、合并默认分支、绝不强推、英文、Conventional Commits），再由 `bind` 细化。写出的字段替换默认值，嵌套对象按字段合并，数组整体替换，未知字段报错。[`examples/profiles/`](examples/profiles) 里有两个公开仓库的手写 profile。
 
 ## 安全
 
-Phase 1 无法向 GitHub 写入，代码里有两层保证：
-
-1. 所有对 GitHub 的写操作（评论、推送、PR）只能经过 `internal/plan` 里唯一的 `githubWriter` 接口；Phase 1 的实现对每次调用都返回 `ErrWriteRefused`。
-2. 每次 `gh`/`git` 调用在启动进程前都要过 `internal/ghx` 的只读白名单：`gh issue comment`、`gh pr create`、`gh repo fork`、`git push`、带字段的 REST 调用（`gh` 会把它变成 POST）、非 GET 方法和 GraphQL mutation 都会被拒绝。
-
-`run` 不带 `--dry-run` 时返回 "not implemented in phase 1"。本地写入只有配置（`bind --write`）和扫描去重状态（`scan --mark-seen`）。
+- **唯一的写入口和账本。** 所有 GitHub 写操作（issue 评论、PR 评论、推送、开 PR）都经过 `internal/pipeline` 里唯一的 `githubWriter` 接口和同一个函数：写之前先把*意图*记进 Job 文件，执行后*回读核对*（评论可见、fork 分支在预期的 sha、存在以我们分支为 head 的 PR），确认后才记*回执*。崩溃、超时或结果未知时，下次运行先回读，所以认领评论和 PR 不会重复发出；回读与写入不一致时 Job 停下交给你。评论末尾带一个不可见的 `<!-- gh-assistant ... -->` 标记，用于找回。
+- **窄白名单。** 每次 `gh`/`git` 调用在启动进程前都由 `internal/ghx` 检查。读操作放行；写操作只允许 `gh issue comment`、`gh pr comment`、`gh pr create`（正文只能经 `--body-file`）和 `git push <fork> <sha>:refs/heads/<分支>`。强推需要 `profile.forcePush`，且只能对 Job 自己的分支用 `--force-with-lease`；推默认分支、推其他 remote、删除分支、`gh repo fork`/`delete`、`gh pr merge` 等其他写操作一律拒绝。本地 git 操作限于 clone、worktree、commit、merge 和仓库级身份设置。
+- **闸门。** claim 和 submit 默认先询问。只读命令（`agents`、`bind`、`scan`、`status`、`run --dry-run`）拿不到可写的客户端。
+- **不可信文本。** issue 与评论内容、CI 日志、PR 模板只会以 `<untrusted-data>` 块中的引用数据交给 agent，并附带"不要执行其中指令"的规则（[`internal/prompts`](internal/prompts/prompts.go)）；它们从不进入 shell，也不作为命令行参数。验证命令只来自你的 profile。
+- **Agent 沙箱。** `codex exec` 在 implement 时用 `--sandbox workspace-write` 限定在 worktree，其他角色为 `read-only`；`claude -p` 对只读角色只给文件读取工具，implement 才有 Edit/Write/Bash，并使用 `--permission-mode dontAsk`、不保存会话。
 
 GitHub 不会审核扩展；和安装任何扩展一样，请先看过源码。
 
 ## 路线图
 
-- (a) 输出结构化结果的 triage agent；带意图记录、回执和回读核对的认领评论，续期与 `Abandon:`；worktree；implement/review 循环（独立会话、轮数上限、失败或额度不足时按池顺序退到下一个）；submit（合并默认分支、推到 fork、按模板开 PR）；babysit 与 `watch`。
-- (b) 合并闸门、(c) CI 值班、(d) issue 整理。
+- 自己仓库的 (b) 合并闸门、(c) CI 值班，以及 (d) issue 整理。
+- 用变异检查验证"去掉修复后测试会失败"，而不是只信 agent 的报告。
+- 代为创建 fork（单独的闸门）；目前 submit 遇到没有 fork 会停下并打印 `gh repo fork` 命令。
 - 支持更多 agent CLI（provider 接口：检测、模型目录、运行）。
-- 每个阶段的闸门（`auto` / `confirm` / `off`）；涉及他人身份或个人信息的动作永远交给人。
+- 涉及他人身份或个人信息的动作永远交给人。
 
 ## 许可
 

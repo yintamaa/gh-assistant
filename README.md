@@ -9,7 +9,8 @@ beyond the standard library.
 
 [Chinese (zh-CN)](README.zh-CN.md) · [Design](docs/design.md)
 
-> Status: **phase 1, read-only.** Nothing in this release writes to GitHub. See [Safety](#safety).
+> Status: **phase 2 (unreleased).** The contribution pipeline (layer a) runs end to end behind per-stage gates;
+> claim and submit ask before writing. v0.1.0 is the read-only phase 1. See [Safety](#safety).
 
 ## Why
 
@@ -34,7 +35,7 @@ All layers share one foundation:
 
 | Layer | What it does | Status |
 |---|---|---|
-| (a) Contribute to others' repos | scan, triage, claim, implement, independent review, PR, babysit until merged | scan, plan (`run --dry-run`) and agent resolution done; write steps on the roadmap |
+| (a) Contribute to others' repos | scan, triage, claim, implement, independent review, PR, babysit until merged | implemented (`run`, `babysit`, `watch`) |
 | (b) Merge gate for your repos | evidence-based review with P0-P3 findings, mutation checks, merge-tree verification, merge when gates pass | roadmap |
 | (c) CI on-call | classify failures as caused-by-change or unrelated flake; fix, or open a tracking issue and request a re-run; resolve conflicts by merging the base branch | roadmap |
 | (d) Issue triage | dedupe, ask for a reproduction, open follow-ups | roadmap |
@@ -63,7 +64,10 @@ gh assistant agents                              # which agent CLIs and models a
 gh assistant bind owner/repo                     # draft a profile from the repo's docs (prints only)
 gh assistant bind owner/repo --write             # save it to ~/.gh-assistant/config.json
 gh assistant scan --repo repo                    # candidate issues, with the reason each one was excluded
-gh assistant run repo#123 --dry-run              # the full job plan, no side effects
+gh assistant run owner/repo#123 --dry-run        # the full job plan, no side effects
+gh assistant run owner/repo#123                  # run it; asks before claiming and before opening the PR
+gh assistant babysit                             # one pass over open PRs (CI, conflicts, review comments)
+gh assistant watch                               # keep scanning and babysitting until Ctrl-C
 gh assistant status                              # jobs on disk
 ```
 
@@ -73,9 +77,28 @@ gh assistant status                              # jobs on disk
 |---|---|
 | `agents [--json] [--timeout 20s]` | Detects `codex` and `claude` (Claude Code), reads each live model catalog with a per-CLI timeout (a failing CLI is reported, not fatal) and resolves every role pool, marking unavailable entries. |
 | `bind <owner/repo> [--write] [--id ID] [--json]` | Drafts a profile with the evidence for each field. Prints by default; `--write` saves it to the local config. If you have no fork it prints the `gh repo fork` command it would run, but does not run it. |
-| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | Lists open issues and applies hard filters: an active `Claim:`/`Take over:` comment (`Abandon:` releases it; stale claims are flagged), a linked open PR in the same repository, an assignee, RFC/design discussions, labels that mean "waiting for the reporter". Scores the rest by profile paths and keywords and maintainer follow-ups. `--mark-seen` records what was shown in `seen/<repo>.json`. |
+| `scan [--repo ID] [--json] [--limit N] [--mark-seen]` | Lists open issues and applies hard filters: any comment about claiming or taking the issue (`claim`, `claiming`, `take over`, `I'll take this`; `Abandon:` releases it; stale claims are flagged), a linked open or merged PR in the same repository (closing reference, cross-reference, connected event), an assignee, RFC/design discussions, labels that mean "waiting for the reporter". Scores the rest by profile paths and keywords and maintainer follow-ups. `--mark-seen` records what was shown in `seen/<repo>.json`. |
 | `status [--json]` | Lists jobs in `jobs/*.json` (atomic writes, schema-versioned). |
-| `run <repo>#<issue> --dry-run [--json] [--offline]` | Builds the job plan: pinned agents and fallbacks per role, checkout and worktree, branch, claim text rendered from the profile, verify commands, PR template, fork remote check, claim limit. Without `--dry-run` it stops with "not implemented in phase 1". |
+| `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
+| `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
+| `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
+| `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds`. |
+
+### Pipeline stages
+
+| Stage | What happens | Default gate |
+|---|---|---|
+| triage | Re-checks the scan filters, clones or fetches the checkout, asks the triage agent for `fit`, `reason`, `location`, `size`, `plan`, `eta`. Not a fit: the job is discarded with the reason. | auto |
+| claim | Re-checks for other claims and linked PRs right before posting and honours `activeClaimsPerRepo`; posts the profile's claim template. The claim is renewed every `renewHours` until the PR is open. | **confirm** |
+| worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch, with your repo-local identity. | auto |
+| implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
+| review | A different agent reviews (`codex review --base <default>` for codex reviewers). P0-P2 findings go back to implement, up to `reviewRounds`; beyond that the job stops for you. | auto |
+| submit | Merges the latest default branch (rebases only if the profile says so), re-runs verify, pushes to your fork, opens the PR from the template with `Fixes #N`, asks maintainers for labels you cannot add. | **confirm** |
+| babysit | See `babysit` above. Redesign, split or close requests stop the job for you. | auto |
+| done | Removes the worktree and records the outcome. | auto |
+
+A job stops as `waiting` (gate or limit), `blocked` (needs you; `status` shows why), `discarded` or `done`;
+running it again resumes from the recorded stage.
 
 Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-assistant`.
 
@@ -93,6 +116,8 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   },
   "workdir": "~/src",
   "limits": { "activeClaimsPerRepo": 2, "reviewRounds": 6, "scanIssues": 100 },
+  "gates": { "claim": "confirm", "submit": "confirm" },
+  "watch": { "scanSeconds": 90, "graceSeconds": 60, "babysitSeconds": 3600, "autoRun": false },
   "repos": ["example-repo"],
   "profiles": {
     "example-repo": { "upstream": "example-org/example-repo", "verify": ["make test"] }
@@ -111,6 +136,9 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
   `"identity": {"github": "your-github-login", "name": "...", "email": "..."}`.
 - **Workdir.** Checkouts default to `<workdir>/<owner>/<repo>` and per-issue worktrees to
   `<workdir>/<owner>/<repo>-<issue>`; a profile's `checkout` overrides it.
+- **Gates.** Each stage is `auto`, `confirm` or `off`. Claim and submit default to `confirm`: on a terminal you are
+  asked, otherwise the job waits until you re-run with `--yes`. `off` skips claim; for other stages it pauses the job.
+  Worktree, implement, review and done cannot be turned off.
 - **Profiles.** There are no built-in repositories. A profile starts from safe defaults (no claim comments, merge
   the base branch, never force-push, English, Conventional Commits) and `bind` refines it. Fields you set replace
   defaults, nested objects merge field by field, arrays replace, unknown fields are errors.
@@ -118,28 +146,37 @@ Global: `--config FILE`. Data directory: `$GH_ASSISTANT_HOME`, default `~/.gh-as
 
 ## Safety
 
-Phase 1 cannot write to GitHub, enforced twice in code:
-
-1. Every GitHub write (comment, push, pull request) must go through one interface, `githubWriter` in
-   `internal/plan`. The phase-1 implementation refuses every call with `ErrWriteRefused`.
-2. Every `gh`/`git` invocation passes a read-only allowlist in `internal/ghx` before a process starts.
-   `gh issue comment`, `gh pr create`, `gh repo fork`, `git push`, REST calls with fields (which `gh` turns into a
-   POST), non-GET methods and GraphQL mutations are refused.
-
-`run` without `--dry-run` returns "not implemented in phase 1". Local writes are limited to the config
-(`bind --write`) and the seen state (`scan --mark-seen`).
+- **One writer, one ledger.** Every GitHub write (issue comment, PR comment, push, PR creation) goes through one
+  interface, `githubWriter` in `internal/pipeline`, and one function that records an *intent* in the job file before
+  the write, performs it, *reads it back* (the comment is visible, the fork branch is at the expected sha, a PR with
+  our head exists) and only then stores a *receipt*. After a crash, timeout or any unknown outcome the next run reads
+  back first, so a claim comment or PR is never posted twice. If the read-back disagrees with the write, the job
+  stops for you. Comments carry an invisible `<!-- gh-assistant ... -->` marker so they can be found again.
+- **Narrow allowlist.** Every `gh`/`git` invocation is checked in `internal/ghx` before a process starts. Reads are
+  allowed; writes are limited to `gh issue comment`, `gh pr comment` and `gh pr create` (bodies only via
+  `--body-file`), and `git push <fork> <sha>:refs/heads/<branch>`. Force-pushing needs `profile.forcePush` and is
+  limited to `--force-with-lease` on the job's own branch; pushes to the default branch, to any other remote,
+  deletions, `gh repo fork`/`delete`, `gh pr merge` and every other write are refused. Local git operations are
+  limited to clone, worktree, commit, merge and the repo-local identity.
+- **Gates.** Claim and submit ask first by default. Read-only commands (`agents`, `bind`, `scan`, `status`,
+  `run --dry-run`) never get a writing client.
+- **Untrusted text.** Issue and comment text, CI logs and PR templates reach agents only as quoted data inside
+  `<untrusted-data>` blocks, with rules telling the agent not to follow instructions in them
+  ([`internal/prompts`](internal/prompts/prompts.go)). They are never passed to a shell or as a command-line argument.
+  Verify commands come only from your profile.
+- **Agent sandboxes.** `codex exec` runs with `--sandbox workspace-write` in the worktree for implement and
+  `read-only` for the other roles; `claude -p` gets file tools only for read-only roles and Edit/Write/Bash for
+  implement, with `--permission-mode dontAsk` and no session persistence.
 
 Extensions are not verified by GitHub; review the source before installing, as with any extension.
 
 ## Roadmap
 
-- (a) Triage agent with structured output; claim comments with intent/receipt records and read-back, renewal and
-  `Abandon:`; worktrees; the implement/review loop (separate sessions, bounded rounds, pool fallback on failure or
-  quota); submit (merge the base branch, push to the fork, open the PR from the template); babysit and `watch`.
-- (b) Merge gate, (c) CI on-call, (d) issue triage.
+- (b) Merge gate, (c) CI on-call for your own repositories, (d) issue triage.
+- Mutation checks for "the test fails without the fix" instead of trusting the agent's report.
+- Creating the fork for you (behind its own gate); today `submit` stops and prints the `gh repo fork` command.
 - More agent CLIs (provider interface: detect, model catalog, run).
-- Per-stage gates (`auto` / `confirm` / `off`); actions that involve other people's identity or personal data always
-  go to a human.
+- Actions that involve other people's identity or personal data always go to a human.
 
 ## License
 

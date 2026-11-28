@@ -15,4 +15,5 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+      - run: go test -race ./...
       - run: script/build.sh ci

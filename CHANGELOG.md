@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- `gh assistant run <owner/repo>#<issue>` drives the contribution pipeline end to end: triage, claim, worktree,
+  implement, review, submit, babysit, done. Every stage resumes from the job file.
+- GitHub writes (issue and PR comments, pushes to the fork, PR creation) go through a single writer. Each write is
+  recorded as an intent in the job file before it is made, read back afterwards (comment visible, fork branch at the
+  expected sha, PR with our head) and only then receipted. After a crash or an unknown outcome the next run reads back
+  first, so claims and PRs are never duplicated. A write whose read-back disagrees stops the job.
+- Per-stage gates (`auto`, `confirm`, `off`) in `gates`; claim and submit default to `confirm`. `--yes` approves
+  confirm gates non-interactively; `--until <stage>` stops after a stage.
+- Agent runners for `codex exec` (sandbox `workspace-write` for implement, `read-only` otherwise) and `claude -p`
+  (tools limited per role), with fallback to the next pool entry on failure or quota. Reviews with a codex reviewer
+  use `codex review --base <default>`; the reviewer is chosen to differ from the implementer when the pool allows it.
+- All prompts and output schemas in `internal/prompts`; third-party text (issue, comments, CI logs, PR template) is
+  wrapped as quoted untrusted data and never reaches a shell or a command-line argument.
+- Claim handling: re-check for other claims and linked PRs right before posting, `activeClaimsPerRepo`, renewal
+  every `renewHours` until the PR is open, `gh assistant abandon` posts `Abandon:`.
+- `gh assistant babysit`: merge the base branch on conflicts; classify failing checks as ours or unrelated (same check
+  failing on recent base commits) and fix or ask a maintainer to re-run; hand new review comments to the reply and
+  implement agents; stop for a human on redesign, split or close requests.
+- `gh assistant watch`: periodic scans with a grace period for new issues and hourly babysit passes;
+  `watch.autoRun` starts jobs for new candidates.
+- Scan: any comment mentioning claiming or taking the issue counts as a claim; merged linked PRs and closing
+  references exclude an issue; new issues wait out `watch.graceSeconds`.
+- The `gh`/`git` allowlist gains exactly the write commands the pipeline uses; force-pushing needs
+  `profile.forcePush` and is limited to `--force-with-lease` on the job's branch; protected branches, deletions and
+  other remotes are refused.
+
+### Changed
+
+- Job files use schema version 2 (status, intents, triage, claim, findings, attempts, events). Version 1 files are
+  read and upgraded on save.
+- Branches are named `fix/<issue>-<slug>`.
+
+## [0.1.0] - 2026-11-28
+
+### Added
+
+- Phase 1, read-only: `agents` (CLI detection, live model catalogs, role pools), `bind` (draft a profile from the
+  repository's own docs), `scan` (hard filters and scoring), `status`, `run --dry-run` (job plan).
+- Config at `~/.gh-assistant/config.json`, example profiles, release builds for darwin/linux amd64/arm64.
+- Write guard: no GitHub writes at all.
+
+[Unreleased]: https://github.com/yintamaa/gh-assistant/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/yintamaa/gh-assistant/releases/tag/v0.1.0
