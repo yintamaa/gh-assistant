@@ -9,7 +9,7 @@ beyond the standard library.
 
 [Chinese (zh-CN)](README.zh-CN.md) · [Design](docs/design.md)
 
-> Status: **v0.3.0.** The contribution pipeline (layer a) runs end to end behind per-stage gates; claim and submit
+> Status: **v0.4.0.** The contribution pipeline (layer a) runs end to end behind per-stage gates; claim and submit
 > ask before writing. A local [web console](#web-console) (`gh assistant serve`) and token budgets come with it. See
 > [Safety](#safety).
 

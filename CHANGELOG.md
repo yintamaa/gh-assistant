@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Added
 
 - Console language switch: English and Simplified Chinese for every page, notice and dialog, with an
@@ -128,7 +130,8 @@ All notable changes to this project are documented here. The format follows
 - Config at `~/.gh-assistant/config.json`, example profiles, release builds for darwin/linux amd64/arm64.
 - Write guard: no GitHub writes at all.
 
-[Unreleased]: https://github.com/yintamaa/gh-assistant/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yintamaa/gh-assistant/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/yintamaa/gh-assistant/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/yintamaa/gh-assistant/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yintamaa/gh-assistant/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yintamaa/gh-assistant/releases/tag/v0.1.0
