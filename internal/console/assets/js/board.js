@@ -3,7 +3,8 @@
 // and words; a stopped job can be resumed or abandoned in place.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
-import { ago, stamp, icon, LANES, lane, stateWord, mark, rowNote } from './fmt.js';
+import { ago, stamp, icon, lanes, lane, stateWord, mark, rowNote } from './fmt.js';
+import { t } from './i18n.js';
 
 const DONE_LIMIT = 6;
 
@@ -23,15 +24,15 @@ function refLine(j, note) {
   const slash = j.upstream.indexOf('/');
   // On a phone the owner is dropped; the repository and number stay.
   const parts = [h('span', { class: 'ref' }, h('span', { class: 'owner' }, j.upstream.slice(0, slash + 1)), `${j.upstream.slice(slash + 1)}#${j.issue}`)];
-  if (j.pr) parts.push(h('span', { class: 'sep' }, '·'), h('span', { class: 'ref' }, `PR #${j.pr}`));
+  if (j.pr) parts.push(h('span', { class: 'sep' }, '·'), h('span', { class: 'ref' }, t('pr.ref', { pr: String(j.pr) })));
   if (note && note.text) parts.push(h('span', { class: 'sep ev-sep' }, '·'), h('span', { class: note.bad ? 'ev bad' : 'ev', title: note.text }, note.text));
   return h('div', { class: 'wrow-line2' }, parts);
 }
 
 function rowLink(j) {
   const word = stateWord(j);
-  const title = j.title || '(title not read yet)';
-  return h('a', { class: 'wrow', href: `#/jobs/${encodeURIComponent(j.id)}`, 'data-key': `row:${j.id}`, 'aria-label': `${title}. ${word.text}. ${j.upstream} issue ${j.issue}` },
+  const title = j.title || t('board.noTitle');
+  return h('a', { class: 'wrow', href: `#/jobs/${encodeURIComponent(j.id)}`, 'data-key': `row:${j.id}`, 'aria-label': t('board.rowAria', { title, state: word.text, repo: j.upstream, issue: String(j.issue) }) },
     mark(j),
     h('div', { class: 'wrow-main' },
       h('div', { class: 'wrow-line1' },
@@ -97,16 +98,16 @@ function stoppedCard(j, redraw, reload) {
       // The action's outcome stands; say the list may be behind and draw
       // the controls again from what is known.
       const n = accepted ? { text: started } : ui.notes[j.id];
-      ui.notes[j.id] = { text: `${n ? n.text + ' ' : ''}Could not refresh the board: ${err.message}`, bad: Boolean(n && n.bad) };
+      ui.notes[j.id] = { text: `${n ? n.text + ' ' : ''}${t('board.refreshFailed', { error: err.message })}`, bad: Boolean(n && n.bad) };
       redraw();
     }
   };
-  const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), 'Resume started.');
+  const resume = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/resume`), t('board.resumeStarted'));
   const parts = [rowLink(j)];
   if (ui.abandoning === j.id) {
     // The typed reason lives in ui.draft, so a redraw (a poll, a failed
     // submit) keeps it.
-    const reason = h('input', { type: 'text', id: 'abandon-reason', 'data-key': `reason:${j.id}`, value: ui.draft, placeholder: 'Reason, posted after "Abandon:"', maxlength: '500', 'aria-label': 'Reason for abandoning',
+    const reason = h('input', { type: 'text', id: 'abandon-reason', 'data-key': `reason:${j.id}`, value: ui.draft, placeholder: t('abandon.placeholder'), maxlength: '500', 'aria-label': t('abandon.aria'),
       on: {
         input: (e) => { ui.draft = e.target.value; },
         // A redraw would end an input-method composition; hold it until done.
@@ -114,19 +115,19 @@ function stoppedCard(j, redraw, reload) {
         compositionend: () => { ui.composing = false; if (ui.deferred) { ui.deferred = false; redraw(); } },
       } });
     const cancel = () => { ui.abandoning = null; ui.draft = ''; ui.composing = false; ui.notes[j.id] = null; redraw(); };
-    const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), 'Abandon started.');
+    const submit = () => act(() => api.post(`/jobs/${encodeURIComponent(j.id)}/abandon`, { reason: reason.value }), t('board.abandonStarted'));
     // Enter that picks an input-method candidate is not a submit.
     reason.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') submit(); if (e.key === 'Escape') cancel(); });
     parts.push(h('div', { class: 'wrow-confirm' }, reason,
-      h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy || running, on: { click: submit } }, 'Abandon'),
-      h('button', { class: 'btn small quiet', type: 'button', 'data-key': `abandon-cancel:${j.id}`, on: { click: cancel } }, 'Cancel')));
+      h('button', { class: 'btn small danger', type: 'button', 'data-key': `abandon-submit:${j.id}`, disabled: busy || running, on: { click: submit } }, t('btn.abandon')),
+      h('button', { class: 'btn small quiet', type: 'button', 'data-key': `abandon-cancel:${j.id}`, on: { click: cancel } }, t('btn.cancel'))));
     parts.push(h('div', { class: 'wrow-actions' }, note && note.bad
       ? h('span', { class: 'msg', role: 'alert' }, note.text)
-      : h('span', { class: 'hint' }, 'If a claim is live, "Abandon: <reason>" is posted on the issue.')));
+      : h('span', { class: 'hint' }, t('abandon.hint'))));
   } else {
     parts.push(h('div', { class: 'wrow-actions' },
-      h('button', { class: 'linkbtn', type: 'button', 'data-key': `resume:${j.id}`, disabled: running || busy, on: { click: resume } }, icon('resume', 'sm'), busy ? 'Working…' : 'Resume'),
-      h('button', { class: 'linkbtn', type: 'button', 'data-key': `abandon:${j.id}`, disabled: running || busy, on: { click: () => { ui.abandoning = j.id; ui.draft = ''; ui.notes[j.id] = null; redraw(); focusAbandon(); } } }, icon('close', 'sm'), 'Abandon…'),
+      h('button', { class: 'linkbtn', type: 'button', 'data-key': `resume:${j.id}`, disabled: running || busy, on: { click: resume } }, icon('resume', 'sm'), busy ? t('btn.working') : t('btn.resume')),
+      h('button', { class: 'linkbtn', type: 'button', 'data-key': `abandon:${j.id}`, disabled: running || busy, on: { click: () => { ui.abandoning = j.id; ui.draft = ''; ui.notes[j.id] = null; redraw(); focusAbandon(); } } }, icon('close', 'sm'), t('btn.abandonMore')),
       note ? h('span', { class: 'msg', role: 'status' }, note.text) : null));
   }
   return h('div', { class: 'wcard danger' }, parts);
@@ -145,7 +146,7 @@ function section(l, jobs, redraw, reload) {
   let more = null;
   if (l.id === 'done' && !ui.allDone && jobs.length > DONE_LIMIT && ui.filter !== 'done') {
     shown = jobs.slice(0, DONE_LIMIT);
-    more = h('button', { class: 'more', type: 'button', 'data-key': 'show-more-done', on: { click: () => { ui.allDone = true; redraw(); } } }, `Show ${jobs.length - DONE_LIMIT} more`);
+    more = h('button', { class: 'more', type: 'button', 'data-key': 'show-more-done', on: { click: () => { ui.allDone = true; redraw(); } } }, t('board.showMore', { n: jobs.length - DONE_LIMIT }));
   }
   return h('section', { class: 'wsec', 'aria-label': l.label },
     h('div', { class: 'wsec-head' }, h('h2', null, l.label), h('span', { class: 'n' }, String(jobs.length))),
@@ -155,31 +156,35 @@ function section(l, jobs, redraw, reload) {
 function onboarding() {
   return h('div', { class: 'panel onboard' },
     h('span', { class: 'glyph' }, icon('board')),
-    h('h2', null, 'No jobs yet'),
-    h('p', null, 'A job follows one issue from triage to a merged pull request, and stops here whenever it needs you. Start one for an issue you picked, or let watch find candidates in the repositories you bound.'),
+    h('h2', null, t('board.emptyTitle')),
+    h('p', null, t('board.emptyBody')),
     h('div', { class: 'cmds' },
-      h('div', { class: 'cmd' }, h('span', null, 'Work on one issue'), h('code', null, 'gh assistant run owner/repo#123')),
-      h('div', { class: 'cmd' }, h('span', null, 'Scan bound repositories and babysit open pull requests'), h('code', null, 'gh assistant watch'))),
-    h('div', { class: 'links' }, h('a', { href: '#/repos' }, 'Bind a repository'), h('a', { href: '#/agents' }, 'Check agents'), h('a', { href: '#/watch' }, 'Watch status')));
+      h('div', { class: 'cmd' }, h('span', null, t('board.cmdRun')), h('code', null, 'gh assistant run owner/repo#123')),
+      h('div', { class: 'cmd' }, h('span', null, t('board.cmdWatch')), h('code', null, 'gh assistant watch'))),
+    h('div', { class: 'links' }, h('a', { href: '#/repos' }, t('board.linkBind')), h('a', { href: '#/agents' }, t('board.linkAgents')), h('a', { href: '#/watch' }, t('board.linkWatch'))));
 }
 
 export async function renderBoard(root, ctx) {
-  ui.abandoning = null;
+  if (!ctx.relocale) {
+    ui.abandoning = null;
+    ui.draft = '';
+  }
   ui.composing = false;
   ui.deferred = false;
   let data = ctx.overview || await api.get('/overview');
+  const LANES = lanes();
 
   const chips = {};
-  const chipBar = h('div', { class: 'fchips', role: 'group', 'aria-label': 'Show' },
-    [...LANES, { id: 'all', label: 'All' }].map((l) => {
+  const chipBar = h('div', { class: 'fchips', role: 'group', 'aria-label': t('board.show') },
+    [...LANES, { id: 'all', label: t('board.all') }].map((l) => {
       const n = h('span', { class: 'n' });
       const b = h('button', { class: 'fchip', type: 'button', 'aria-pressed': 'false', on: { click: () => { ui.filter = ui.filter === l.id ? 'all' : l.id; drawList(); } } },
         l.dot ? h('span', { class: `dot ${l.dot}` }) : null, h('span', null, l.label), n);
       chips[l.id] = { b, n };
       return b;
     }));
-  const repoSelect = h('select', { 'aria-label': 'Repository', on: { change: (e) => { ui.repo = e.target.value; drawList(); } } });
-  const search = h('input', { type: 'search', placeholder: 'Title or number', 'aria-label': 'Filter jobs', value: ui.query, on: { input: (e) => { ui.query = e.target.value; drawList(); } } });
+  const repoSelect = h('select', { 'aria-label': t('board.repository'), on: { change: (e) => { ui.repo = e.target.value; drawList(); } } });
+  const search = h('input', { type: 'search', placeholder: t('board.searchPlaceholder'), 'aria-label': t('board.searchAria'), value: ui.query, on: { input: (e) => { ui.query = e.target.value; drawList(); } } });
   const filters = h('div', { class: 'filters' }, chipBar,
     h('div', { class: 'ftools' }, repoSelect, h('label', { class: 'search' }, icon('search', 'sm'), search)));
   const notices = h('div');
@@ -192,7 +197,7 @@ export async function renderBoard(root, ctx) {
     const key = repos.join(',');
     if (key === repoKey) return;
     repoKey = key;
-    clear(repoSelect, h('option', { value: '' }, 'All repositories'), repos.map((r) => h('option', { value: r }, r)));
+    clear(repoSelect, h('option', { value: '' }, t('board.allRepos')), repos.map((r) => h('option', { value: r }, r)));
     repoSelect.value = ui.repo;
     repoSelect.hidden = repos.length < 2;
   }
@@ -213,7 +218,7 @@ export async function renderBoard(root, ctx) {
 
     const open = data.jobs.filter((j) => j.column !== 'done').length;
     const repos = new Set(data.jobs.map((j) => j.upstream)).size;
-    ctx.setContext('Board', data.jobs.length ? `${open} open ${open === 1 ? 'job' : 'jobs'} · ${repos} ${repos === 1 ? 'repository' : 'repositories'}` : '');
+    ctx.setContext(t('nav.board'), data.jobs.length ? `${t('board.openJobs', { n: open })} · ${t('board.repos', { n: repos })}` : '');
 
     // An open Abandon form belongs to a card that is shown; once filters
     // hide the card or the job is no longer stopped, the form is dropped.
@@ -222,15 +227,15 @@ export async function renderBoard(root, ctx) {
       ui.abandoning = null;
       ui.draft = '';
     }
-    const lanes = LANES.filter((l) => (ui.filter === 'all' ? groups[l.id].length > 0 : ui.filter === l.id));
-    const sections = lanes.map((l) => (groups[l.id].length
+    const shown = LANES.filter((l) => (ui.filter === 'all' ? groups[l.id].length > 0 : ui.filter === l.id));
+    const sections = shown.map((l) => (groups[l.id].length
       ? section(l, groups[l.id], drawList, reload)
       : h('section', { class: 'wsec', 'aria-label': l.label },
         h('div', { class: 'wsec-head' }, h('h2', null, l.label), h('span', { class: 'n' }, '0')),
-        h('div', { class: 'panel empty' }, h('strong', null, `Nothing ${l.id === 'needs' ? 'needs you' : l.id === 'done' ? 'done yet' : l.label.toLowerCase()}`), scope.length ? 'Other states have jobs; choose All to see them.' : ''))));
+        h('div', { class: 'panel empty' }, h('strong', null, l.empty), scope.length ? t('board.otherStates') : ''))));
     if (!sections.length) {
-      sections.push(h('div', { class: 'panel empty' }, h('strong', null, 'No jobs match'), h('div', null, 'Nothing matches the repository and words chosen. ',
-        h('button', { class: 'btn small', type: 'button', 'data-key': 'clear-filters', on: { click: () => { ui.repo = ''; ui.query = ''; ui.filter = 'all'; search.value = ''; repoSelect.value = ''; drawList(); } } }, 'Clear filters'))));
+      sections.push(h('div', { class: 'panel empty' }, h('strong', null, t('board.noMatch')), h('div', null, t('board.noMatchBody'), ' ',
+        h('button', { class: 'btn small', type: 'button', 'data-key': 'clear-filters', on: { click: () => { ui.repo = ''; ui.query = ''; ui.filter = 'all'; search.value = ''; repoSelect.value = ''; drawList(); } } }, t('board.clearFilters')))));
     }
     keepFocus(list, () => clear(list, sections));
   }
@@ -238,7 +243,7 @@ export async function renderBoard(root, ctx) {
   function paintNotices() {
     const errors = data.errors || [];
     notices.hidden = !errors.length;
-    clear(notices, errors.length ? h('div', { class: 'notice warn' }, 'Some job files could not be read:', h('ul', null, errors.map((e) => h('li', null, e)))) : null);
+    clear(notices, errors.length ? h('div', { class: 'notice warn' }, t('board.unreadable'), h('ul', null, errors.map((e) => h('li', null, e)))) : null);
   }
 
   async function reload() {
@@ -249,10 +254,10 @@ export async function renderBoard(root, ctx) {
   function draw() {
     paintNotices();
     if (!data.jobs.length) {
-      ctx.setContext('Board', '');
+      ctx.setContext(t('nav.board'), '');
       // Job files that exist but cannot be read are not "no jobs yet".
       clear(root, h('div', { class: 'board' }, notices, notices.hidden ? onboarding()
-        : h('div', { class: 'panel empty' }, h('strong', null, 'No job could be read'), 'Fix or remove the files listed above, then refresh.')));
+        : h('div', { class: 'panel empty' }, h('strong', null, t('board.noneReadable')), t('board.noneReadableBody'))));
       repoKey = '';
       return;
     }

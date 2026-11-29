@@ -68,7 +68,7 @@ gh assistant serve --open                        # 在本地 Web 控制台里查
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | 创建 Job（此时固定 agent）或从中断处继续，然后执行下表各阶段。`--dry-run` 只打印计划；`--yes` 批准需确认的闸门；`--until` 在指定阶段后停下。 |
 | `babysit [<repo>#<issue>] [--yes]` | 对打开的 PR 跑一轮：有冲突就合并默认分支；改动引起的 CI 失败（check run 和 commit status）就修，无关的失败请维护者重跑；处理新的评审意见。已合并或关闭的 PR 标记完成并清理 worktree。 |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | 在有效认领下发 `Abandon: <原因>` 并停止 Job。 |
-| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--json]` | 统计本机所有 Claude Code 和 Codex 会话以及 gh-assistant 自身调用的 token 用量，并给出当天的预算状态。运行前先刷新用量索引。见[用量与预算](#用量与预算)。 |
+| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--scope all\|own] [--json]` | 统计本机所有 Claude Code 和 Codex 会话以及 gh-assistant 自身调用的 token 用量，并给出当天的预算状态。运行前先刷新用量索引；`--scope own` 只统计 gh-assistant 自身的调用。见[用量与预算](#用量与预算)。 |
 | `serve [--addr 127.0.0.1:7777] [--open]` | 运行本地 Web 控制台（见 [Web 控制台](#web-控制台)），直到 Ctrl-C。非回环地址的 `--addr` 还需要 `--allow-remote`。 |
 | `watch [--once] [--yes]` | 每 `watch.scanSeconds` 扫描新 issue（忽略创建不到 `watch.graceSeconds` 或超过 profile 中 `scan.maxAgeHours` 的 issue），报告新候选（开启 `watch.autoRun` 时直接创建 Job），续期认领，并每 `watch.babysitSeconds` 跟进一次打开的 Job（autoRun 的 Job 之间也会穿插进行）。每一轮开始前重新读取配置，闸门、池、profile、`repos` 和间隔的修改从下一轮起生效；配置无效时只报告一次，并继续使用上一份有效配置。`--once` 在本轮有任何操作失败时以非零退出。 |
 
@@ -111,6 +111,8 @@ gh assistant serve --open
 
 页面可见时每隔几秒轮询一次 JSON API。它只用 Go 标准库和内嵌文件实现（不需要 Node 工具链，不依赖 CDN），离线可用，跟随系统的浅色或深色主题。
 
+控制台提供英文和简体中文界面。侧边栏底部（窄屏时在右上角）的 *English / 中文* 开关可随时切换，页面原地重绘，无需刷新；未保存过选择时按浏览器语言决定（`zh*` 显示中文）。数字、日期和相对时间按所选语言格式化。数据本身不翻译：issue 标题、评论与 PR 文本、日志、仓库名和模型名均保持原样。
+
 安全：
 
 - 只监听 `127.0.0.1`。非回环地址需要同时显式给出 `--addr` 和 `--allow-remote`；此后任何能访问到它并持有 token 的人都能以你的身份操作。而且明文 HTTP 会让 token 和会话 cookie 不加密地经过网络。更安全的做法是用 SSH 隧道访问回环监听（`ssh -L 7777:127.0.0.1:7777 host`）。这种模式下，控制台不能设置验证命令（会作为 shell 命令运行），无论是编辑 profile 还是保存带验证命令的 bind 草稿；`Host` 只接受本机自己的地址。
@@ -133,6 +135,8 @@ gh assistant serve --open
 ```
 
 以上即默认值。每次调用 agent 之前和拿到结果之后都会检查预算；预算用尽时不会换池里的下一个 agent 再试。超出 `perJobTokens` 的 Job 停下等人处理，原因为 `token budget exceeded (…)`。`perDayTokens` 和 `perRepoDayTokens` 按本地日期计算：Job 触及其中任一项时以同样的原因进入等待，`watch` 继续扫描、续期认领，但在本地午夜之前不再启动或继续任何 agent 工作。babysit 期间照常进行：读取 PR、CI 和评论，把已合并或关闭的 Job 标记完成并清理，合并默认分支，这些都不需要 agent；需要 agent 的步骤则进入等待。午夜之后，`watch` 像对待其他等待中的 Job 一样恢复它们（开启 `watch.autoRun` 时，或 Job 处于 babysit 阶段时），期间未标记为已见的新候选也会被启动。调高限额后，可以在控制台点 Resume 或用 `run` 提前继续。Job 文件无法读取时，当天用量视为未知，日预算会暂停 agent 工作，直到文件修复。你自己的 Claude Code 和 Codex 会话会一并显示，但从不计入预算。`claudeMaxTurns` 会传给 `claude -p --max-turns`；agent 超时设置不变。
+
+只看 gh-assistant 自身的用量：在 Usage 页顶部选择“仅 gh-assistant”（选择会被记住），或运行 `gh assistant usage --scope own`，或调用 `GET /api/usage?days=N&scope=own`。此时每个部分都只统计 Job 文件记录的用量（含评审会话）：合计、token 类型、按日网格、按 agent、按模型、按项目（即 Job 所属仓库）和按 Job。默认范围 `all` 为全机报告。
 
 ![用量：本机所有 agent、按日网格和 gh-assistant 预算](docs/images/console-usage.png)
 

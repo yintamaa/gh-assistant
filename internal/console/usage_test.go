@@ -54,6 +54,28 @@ func TestUsageEndpoint(t *testing.T) {
 	if code := h.getJSON("/api/overview", &ov); code != 200 || ov.Usage.Machine != 1100 {
 		t.Fatalf("overview after the report %+v", ov.Usage)
 	}
+	// gh-assistant only: the job file's call, not the claude session, and
+	// the Board keeps the machine-wide figure.
+	var own usage.Report
+	if code := h.getJSON("/api/usage?days=7&scope=own", &own); code != 200 {
+		t.Fatalf("usage scope=own: %d", code)
+	}
+	if own.Scope != usage.ScopeOwn || own.Totals.Today.Total() != 1000 || len(own.Projects) != 1 || own.Projects[0].Name != "acme/beta" ||
+		len(own.Models) != 1 || own.Models[0].Name != "gpt-x" || len(own.Providers) != 1 || own.Calendar[len(own.Calendar)-1].Total != 1000 {
+		t.Fatalf("own report %+v", own)
+	}
+	if code := h.getJSON("/api/overview", &ov); code != 200 || ov.Usage.Machine != 1100 {
+		t.Fatalf("overview after the own report %+v", ov.Usage)
+	}
+	var all map[string]any
+	if code := h.getJSON("/api/usage?days=7&scope=all", &all); code != 200 || all["scope"] != nil || all["totals"] == nil {
+		t.Fatalf("usage scope=all: %d %v", code, all["scope"])
+	}
+	for _, bad := range []string{"mine", "ALL", "own,all", "", "own&scope=all"} {
+		if code := h.getJSON("/api/usage?scope="+bad, nil); code != http.StatusBadRequest {
+			t.Fatalf("scope=%s: %d", bad, code)
+		}
+	}
 	for _, bad := range []string{"0", "91", "x"} {
 		if code := h.getJSON("/api/usage?days="+bad, nil); code != http.StatusBadRequest {
 			t.Fatalf("days=%s: %d", bad, code)

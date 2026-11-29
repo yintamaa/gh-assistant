@@ -16,6 +16,7 @@ func (a *app) usage(args []string) error {
 	fs := a.newFlags("usage")
 	days := fs.Int("days", 7, "days to cover (1-90)")
 	by := fs.String("by", "day", "group by day, model, project, provider or job")
+	scope := fs.String("scope", usage.ScopeAll, "all agents on this machine (all) or gh-assistant's own calls only (own)")
 	asJSON := fs.Bool("json", false, "print the full report as JSON")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -32,11 +33,14 @@ func (a *app) usage(args []string) error {
 	default:
 		return usageError{"--by must be day, model, project, provider or job"}
 	}
+	if !usage.ValidScope(*scope) {
+		return usageError{"--scope must be all or own"}
+	}
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return err
 	}
-	rep, err := usage.Collect(a.home, cfg, *days, 0, usageNow())
+	rep, err := usage.Collect(a.home, cfg, *days, *scope, 0, usageNow())
 	if err != nil {
 		return err
 	}
@@ -52,8 +56,13 @@ func (a *app) usage(args []string) error {
 
 func (a *app) printUsage(rep usage.Report, by string) {
 	t := rep.Totals
-	fmt.Fprintf(a.stdout, "All agents on this machine: today %s · 7 days %s · 30 days %s tokens\n",
-		usage.Short(t.Today.Total()), usage.Short(t.Week.Total()), usage.Short(t.Month.Total()))
+	if rep.Scope == usage.ScopeOwn {
+		fmt.Fprintf(a.stdout, "gh-assistant only: today %s · 7 days %s · 30 days %s tokens\n",
+			usage.Short(t.Today.Total()), usage.Short(t.Week.Total()), usage.Short(t.Month.Total()))
+	} else {
+		fmt.Fprintf(a.stdout, "All agents on this machine: today %s · 7 days %s · 30 days %s tokens\n",
+			usage.Short(t.Today.Total()), usage.Short(t.Week.Total()), usage.Short(t.Month.Total()))
+	}
 	b := rep.Budget
 	limit := "unlimited"
 	if b.PerDay > 0 {
@@ -62,7 +71,7 @@ func (a *app) printUsage(rep usage.Report, by string) {
 	fmt.Fprintf(a.stdout, "gh-assistant's own calls: today %s of %s per day (%s) · 7 days %s\n",
 		usage.Short(b.Today), limit, b.State, usage.Short(rep.Own.Week.Total()))
 	for _, s := range rep.Sources {
-		if !s.Found {
+		if !s.Found && rep.Scope != usage.ScopeOwn {
 			fmt.Fprintf(a.stdout, "no %s logs at %s\n", usage.ProviderName(s.Provider), s.Dir)
 		}
 	}
@@ -106,12 +115,16 @@ func (a *app) printUsage(rep usage.Report, by string) {
 	}
 	if rows == 0 {
 		tw.Flush()
-		fmt.Fprintf(a.stdout, "no usage in the last %d days\n", rep.Days)
+		if rep.Scope == usage.ScopeOwn {
+			fmt.Fprintf(a.stdout, "no gh-assistant agent calls recorded in the last %d days\n", rep.Days)
+		} else {
+			fmt.Fprintf(a.stdout, "no usage in the last %d days\n", rep.Days)
+		}
 		return
 	}
 	line("total", sum)
 	tw.Flush()
-	if by == "job" {
+	if by == "job" && rep.Scope != usage.ScopeOwn {
 		fmt.Fprintln(a.stdout, "\njob rows add the job's own calls and other sessions found in its worktree")
 	}
 }
