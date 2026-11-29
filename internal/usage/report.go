@@ -132,8 +132,20 @@ type Totals struct {
 	Month agents.Usage `json:"month"`
 }
 
+// Report scopes: every agent on the machine, or gh-assistant's own calls.
+const (
+	ScopeAll = "all"
+	ScopeOwn = "own"
+)
+
+// ValidScope says whether s names a report scope.
+func ValidScope(s string) bool { return s == ScopeAll || s == ScopeOwn }
+
 // Report is the usage summary shown by `usage` and the console.
 type Report struct {
+	// Scope is set to ScopeOwn when every figure counts gh-assistant's own
+	// calls only; it is left out for the machine-wide report.
+	Scope       string    `json:"scope,omitempty"`
 	GeneratedAt time.Time `json:"generatedAt"`
 	IndexedAt   time.Time `json:"indexedAt"`
 	Today       string    `json:"today"`
@@ -198,6 +210,9 @@ type BuildInput struct {
 	Sources []Source
 	// Unreadable counts job files that could not be read.
 	Unreadable int
+	// Scope ScopeOwn builds every section from the job files' records of
+	// gh-assistant's own calls alone; the session logs are left out.
+	Scope string
 }
 
 func status(used, limit int64) string {
@@ -231,6 +246,13 @@ func Build(in BuildInput) Report {
 
 	rep := Report{GeneratedAt: in.Now.UTC(), Today: today, Days: in.Days, Sources: in.Sources, Stats: in.Stats,
 		Providers: []Group{}, Models: []Group{}, Projects: []Group{}, Jobs: []JobGroup{}}
+	if in.Scope == ScopeOwn {
+		// Without the index every machine-wide figure below is made of the
+		// own rows alone, each counted in full: totals, days, agents,
+		// models, projects (the job's repository) and jobs.
+		rep.Scope = ScopeOwn
+		in.Index = nil
+	}
 	if in.Index != nil {
 		rep.IndexedAt = in.Index.UpdatedAt
 	}
@@ -472,12 +494,20 @@ func sorted(m map[string]*Group) []Group {
 }
 
 // Collect refreshes the index (at most every minAge) and builds a report
-// for the last days days.
-func Collect(home string, cfg *config.Loaded, days int, minAge time.Duration, now time.Time) (Report, error) {
+// for the last days days. Scope ScopeOwn reads only the job files and
+// leaves the session logs and the index alone.
+func Collect(home string, cfg *config.Loaded, days int, scope string, minAge time.Duration, now time.Time) (Report, error) {
 	jobs, jobErrs := state.Store{Dir: home}.List()
 	opt := Options{Home: home, Jobs: jobs, MinAge: minAge, Now: func() time.Time { return now }}
 	opt.fill()
-	ix, stats, err := Refresh(opt)
+	var (
+		ix    *Index
+		stats Stats
+		err   error
+	)
+	if scope != ScopeOwn {
+		ix, stats, err = Refresh(opt)
+	}
 	var budget config.Budget
 	if cfg != nil {
 		budget = cfg.Config.Budget
@@ -486,7 +516,7 @@ func Collect(home string, cfg *config.Loaded, days int, minAge time.Duration, no
 		{Provider: Claude, Dir: filepath.Join(opt.ClaudeDir, "projects"), Found: exists(filepath.Join(opt.ClaudeDir, "projects"))},
 		{Provider: Codex, Dir: filepath.Join(opt.CodexDir, "sessions"), Found: exists(filepath.Join(opt.CodexDir, "sessions"))},
 	}
-	rep := Build(BuildInput{Index: ix, Stats: stats, Jobs: jobs, Budget: budget, Days: days, Now: now, Sources: sources, Unreadable: len(jobErrs)})
+	rep := Build(BuildInput{Index: ix, Stats: stats, Jobs: jobs, Budget: budget, Days: days, Now: now, Sources: sources, Unreadable: len(jobErrs), Scope: scope})
 	return rep, err
 }
 

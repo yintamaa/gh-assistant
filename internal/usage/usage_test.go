@@ -349,3 +349,56 @@ func TestOwnDayAndShort(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildOwnScopeCountsOnlyOwnCalls(t *testing.T) {
+	now := time.Date(2026, 3, 10, 15, 0, 0, 0, time.UTC)
+	ix := newIndex()
+	// A person's session elsewhere, one in the job worktree, and the review
+	// session the job recorded.
+	ix.add(Row{Day: "2026-03-10", Provider: Claude, Model: "claude-a", Project: "alpha", Usage: agents.Usage{Input: 5000}})
+	ix.add(Row{Day: "2026-03-10", Provider: Claude, Model: "claude-a", Project: "acme/beta", Job: "beta-1", Session: "mine", Usage: agents.Usage{Input: 40}})
+	ix.add(Row{Day: "2026-03-10", Provider: Codex, Model: "gpt-x", Project: "acme/beta", Job: "beta-1", Session: "rev1", Usage: agents.Usage{Input: 300}})
+	jobs := []state.Job{
+		{ID: "beta-1", Repo: "beta", Upstream: "acme/beta", Issue: 1, Attempts: []state.Attempt{
+			{Role: "implement", Agent: "claude:claude-a@high", At: now.Add(-time.Hour), Usage: &agents.Usage{Input: 10, Output: 10}},
+			{Role: "review", Agent: "codex:gpt-x", At: now.Add(-time.Hour), Usage: &agents.Usage{Input: 300}, Session: "rev1"},
+			{Role: "triage", Agent: "codex:gpt-x", At: now.AddDate(0, 0, -2), Usage: &agents.Usage{Output: 7}},
+		}},
+		{ID: "gamma-2", Repo: "gamma", Issue: 2, Attempts: []state.Attempt{
+			{Role: "triage", Agent: "claude:claude-a", At: now.AddDate(0, 0, -40), Usage: &agents.Usage{Input: 9}},
+		}},
+	}
+	in := BuildInput{Index: ix, Jobs: jobs, Days: 7, Now: now, Loc: time.UTC, Scope: ScopeOwn}
+	rep := Build(in)
+	if rep.Scope != ScopeOwn || rep.Totals.Today.Total() != 320 || rep.Totals.Week.Total() != 327 || rep.Totals.Month.Total() != 327 {
+		t.Fatalf("totals %+v", rep.Totals)
+	}
+	if rep.Totals != rep.Own {
+		t.Fatalf("own scope totals %+v differ from own %+v", rep.Totals, rep.Own)
+	}
+	last := rep.Calendar[CalendarDays-1]
+	if last.Total != 320 || last.Own != 320 || last.Usage.Input != 310 || rep.Daily[4].Total != 7 || rep.Daily[4].Own != 7 {
+		t.Fatalf("days %+v %+v", last, rep.Daily[4])
+	}
+	if len(rep.Providers) != 2 || rep.Providers[0].Key != Codex || rep.Providers[0].Total != 307 || rep.Providers[1].Total != 20 {
+		t.Fatalf("providers %+v", rep.Providers)
+	}
+	if len(rep.Models) != 2 || rep.Models[0].Name != "gpt-x" || rep.Models[1].Name != "claude-a" || rep.Models[1].Total != 20 {
+		t.Fatalf("models %+v", rep.Models)
+	}
+	// Projects are the jobs' repositories; gamma's call is outside the window.
+	if len(rep.Projects) != 1 || rep.Projects[0].Name != "acme/beta" || rep.Projects[0].Total != 327 {
+		t.Fatalf("projects %+v", rep.Projects)
+	}
+	if len(rep.Jobs) != 1 || rep.Jobs[0].Own.Total() != 327 || !rep.Jobs[0].Logged.IsZero() || rep.Jobs[0].Total != 327 || rep.Jobs[0].Calls != 3 {
+		t.Fatalf("jobs %+v", rep.Jobs)
+	}
+	// The machine-wide report of the same input keeps the sessions.
+	in.Scope = ScopeAll
+	if all := Build(in); all.Scope != "" || all.Totals.Today.Total() != 5360 || len(all.Projects) != 2 {
+		t.Fatalf("all scope %q %+v %+v", all.Scope, all.Totals.Today, all.Projects)
+	}
+	if !ValidScope("all") || !ValidScope("own") || ValidScope("") || ValidScope("mine") {
+		t.Fatal("ValidScope")
+	}
+}

@@ -1,32 +1,41 @@
 // Usage: tokens of every Claude Code and Codex session on this machine,
-// gh-assistant's own calls among them, and its budgets. Magnitude over
-// time uses one hue (the accent) in quantile steps; the four token kinds
-// have their own colours, and every value is also written out.
+// gh-assistant's own calls among them, and its budgets. The scope control
+// narrows every section to gh-assistant's own calls. Magnitude over time
+// uses one hue (the accent) in quantile steps; the four token kinds have
+// their own colours, and every value is also written out.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
 import { ago, stamp } from './fmt.js';
+import { t, compact, date } from './i18n.js';
 
-export const KINDS = [
-  { id: 'input', label: 'Input' },
-  { id: 'output', label: 'Output' },
-  { id: 'cacheWrite', label: 'Cache write' },
-  { id: 'cacheRead', label: 'Cache read' },
-];
+export function kinds() {
+  return [
+    { id: 'input', label: t('kind.input') },
+    { id: 'output', label: t('kind.output') },
+    { id: 'cacheWrite', label: t('kind.cacheWrite') },
+    { id: 'cacheRead', label: t('kind.cacheRead') },
+  ];
+}
+const KIND_IDS = ['input', 'output', 'cacheWrite', 'cacheRead'];
 const RANGES = [7, 30, 90];
-const WEEKDAYS = ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'];
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SCOPES = ['all', 'own'];
+const SCOPE_KEY = 'gha-console-usage-scope';
 
-const ui = { days: 30, selected: '' };
+function savedScope() {
+  try {
+    const s = localStorage.getItem(SCOPE_KEY);
+    return SCOPES.includes(s) ? s : 'all';
+  } catch (_) {
+    return 'all';
+  }
+}
 
-// short formats a token count: 950, 12.3K, 4.5M, 1.2B.
+const ui = { days: 30, scope: savedScope(), selected: '' };
+
+// short formats a token count in the console's language: 950, 12.3K,
+// 4.5M (950、1.2万、450万).
 export function short(n) {
-  n = Number(n) || 0;
-  const fmt = (v, unit) => `${(Math.round(v * 10) / 10).toString()}${unit}`;
-  if (n < 1000) return String(n);
-  if (n < 1e6) return fmt(n / 1e3, 'K');
-  if (n < 1e9) return fmt(n / 1e6, 'M');
-  return fmt(n / 1e9, 'B');
+  return compact(n);
 }
 
 export function total(u) {
@@ -34,7 +43,7 @@ export function total(u) {
 }
 
 function full(n) {
-  return `${(Number(n) || 0).toLocaleString('en-US')} tokens`;
+  return t('usage.tokens', { n: Number(n) || 0 });
 }
 
 function parseDay(day) {
@@ -43,8 +52,17 @@ function parseDay(day) {
 }
 
 function dayLabel(day) {
-  const d = parseDay(day);
-  return `${DAY_NAMES[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return date(parseDay(day), { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function monthName(d) {
+  return date(d, { month: 'short' });
+}
+
+// weekdayRows names Monday, Wednesday, Friday and Sunday beside the grid.
+function weekdayRows() {
+  // 1 January 2024 was a Monday.
+  return [0, 1, 2, 3, 4, 5, 6].map((i) => (i % 2 ? '' : date(new Date(2024, 0, 1 + i), { weekday: 'short' })));
 }
 
 function panel(title, meta, ...body) {
@@ -54,9 +72,10 @@ function panel(title, meta, ...body) {
 // stacked is a bar of the four kinds with a legend that writes every value.
 export function stacked(u) {
   const sum = total(u);
-  const bar = h('div', { class: 'u-stack', role: 'img', 'aria-label': KINDS.map((k) => `${k.label} ${short(u[k.id] || 0)}`).join(', ') },
-    sum ? KINDS.map((k) => (u[k.id] ? h('span', { class: `u-seg k-${k.id}`, style: { 'flex-grow': u[k.id] } }) : null)) : null);
-  const legend = h('div', { class: 'u-legend' }, KINDS.map((k) => h('div', { class: 'u-lrow' },
+  const ks = kinds();
+  const bar = h('div', { class: 'u-stack', role: 'img', 'aria-label': ks.map((k) => `${k.label} ${short(u[k.id] || 0)}`).join(', ') },
+    sum ? ks.map((k) => (u[k.id] ? h('span', { class: `u-seg k-${k.id}`, style: { 'flex-grow': u[k.id] } }) : null)) : null);
+  const legend = h('div', { class: 'u-legend' }, ks.map((k) => h('div', { class: 'u-lrow' },
     h('span', { class: 'u-lname' }, h('span', { class: `u-key k-${k.id}` }), k.label),
     h('span', { class: 'u-lval', title: full(u[k.id] || 0) }, short(u[k.id] || 0)),
     h('span', { class: 'u-lpct' }, sum ? `${Math.round((100 * (u[k.id] || 0)) / sum)}%` : '–'))));
@@ -67,25 +86,41 @@ function stat(label, value, sub) {
   return h('div', { class: 'u-stat' }, h('span', { class: 'u-stat-label' }, label), h('span', { class: 'u-stat-value', title: full(value) }, short(value)), sub ? h('span', { class: 'u-stat-sub' }, sub) : null);
 }
 
-function rangeControl(redraw) {
-  return h('div', { class: 'fchips', role: 'group', 'aria-label': 'Period' }, RANGES.map((n) => h('button', {
-    class: 'fchip', type: 'button', 'aria-pressed': ui.days === n ? 'true' : 'false',
-    on: { click: () => { if (ui.days !== n) { ui.days = n; redraw(true); } } },
-  }, `${n} days`)));
+function segmented(label, options, isOn, pick) {
+  return h('div', { class: 'fchips', role: 'group', 'aria-label': label }, options.map(([value, text]) => h('button', {
+    class: 'fchip', type: 'button', 'aria-pressed': isOn(value) ? 'true' : 'false',
+    on: { click: () => { if (!isOn(value)) pick(value); } },
+  }, text)));
 }
 
-function summary(rep, redraw) {
-  const t = rep.totals;
+// toolbar holds the scope (every agent, or gh-assistant only) and the
+// period; both fetch the report again.
+function toolbar(redraw) {
+  const scope = segmented(t('usage.scopeAria'), [['all', t('usage.scopeAll')], ['own', t('usage.scopeOwn')]], (v) => ui.scope === v, (v) => {
+    ui.scope = v;
+    try { localStorage.setItem(SCOPE_KEY, v); } catch (_) { /* private mode: this visit only */ }
+    redraw(true);
+  });
+  const range = segmented(t('usage.periodAria'), RANGES.map((n) => [n, t('usage.days', { n })]), (v) => ui.days === v, (v) => { ui.days = v; redraw(true); });
+  return h('div', { class: 'filters u-toolbar' }, scope, h('div', { class: 'ftools' }, range));
+}
+
+function own(rep) {
+  return rep.scope === 'own';
+}
+
+function summary(rep) {
+  const tot = rep.totals;
   const windowUsage = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
-  for (const g of rep.providers) for (const k of KINDS) windowUsage[k.id] += g.usage[k.id] || 0;
+  for (const g of rep.providers) for (const k of KIND_IDS) windowUsage[k] += g.usage[k] || 0;
   return h('section', { class: 'panel u-summary' },
-    h('header', null, h('h2', null, 'All agents on this machine'), h('div', { class: 'tools' }, rangeControl(redraw))),
+    h('header', null, h('h2', null, own(rep) ? t('usage.summaryOwn') : t('usage.scopeAll'))),
     h('div', { class: 'body' },
       h('div', { class: 'u-stats' },
-        stat('Today', total(t.today)),
-        stat('Last 7 days', total(t.week)),
-        stat('Last 30 days', total(t.month))),
-      h('div', { class: 'u-kinds' }, h('div', { class: 'u-kinds-head' }, `By token kind, last ${rep.days} days`), stacked(windowUsage))));
+        stat(t('usage.today'), total(tot.today)),
+        stat(t('usage.last7'), total(tot.week)),
+        stat(t('usage.last30'), total(tot.month))),
+      h('div', { class: 'u-kinds' }, h('div', { class: 'u-kinds-head' }, t('usage.byKind', { n: rep.days })), stacked(windowUsage))));
 }
 
 function meter(used, limit, state) {
@@ -94,37 +129,40 @@ function meter(used, limit, state) {
     h('span', { style: { width: `${pct}%` } }));
 }
 
-const STATE_WORDS = { ok: 'within budget', near: 'near the limit', over: 'limit reached', unknown: 'usage unknown' };
+function stateWord(s) {
+  const words = { ok: t('budget.ok'), near: t('budget.near'), over: t('budget.over'), unknown: t('budget.unknown') };
+  return words[s] || '';
+}
 
 function budget(rep) {
   const b = rep.budget;
   const rows = [];
-  const limitText = (n) => (n > 0 ? short(n) : 'unlimited');
+  const limitText = (n) => (n > 0 ? short(n) : t('budget.unlimited'));
+  const of = (used, limit) => t('budget.of', { used: short(used), limit: limitText(limit) });
+  const dayState = b.perDayTokens > 0 ? (b.today >= b.perDayTokens ? 'over' : b.today * 5 >= b.perDayTokens * 4 ? 'near' : '') : '';
   rows.push(h('div', { class: 'u-brow' },
-    h('div', { class: 'u-bline' }, h('span', null, 'Today, all repositories'), h('span', { class: `u-bval ${b.perDayTokens > 0 ? (b.today >= b.perDayTokens ? 'over' : b.today * 5 >= b.perDayTokens * 4 ? 'near' : '') : ''}` }, `${short(b.today)} of ${limitText(b.perDayTokens)}`)),
-    b.perDayTokens > 0 ? meter(b.today, b.perDayTokens, b.today >= b.perDayTokens ? 'over' : b.today * 5 >= b.perDayTokens * 4 ? 'near' : '') : null));
+    h('div', { class: 'u-bline' }, h('span', null, t('budget.todayAll')), h('span', { class: `u-bval ${dayState}` }, of(b.today, b.perDayTokens))),
+    b.perDayTokens > 0 ? meter(b.today, b.perDayTokens, dayState) : null));
   for (const r of b.repos) {
     rows.push(h('div', { class: 'u-brow' },
-      h('div', { class: 'u-bline' }, h('span', { class: 'mono u-bname', title: r.repo }, r.repo), h('span', { class: `u-bval ${r.state === 'ok' ? '' : r.state}` }, `${short(r.used)} of ${limitText(r.limit)}`)),
+      h('div', { class: 'u-bline' }, h('span', { class: 'mono u-bname', title: r.repo }, r.repo), h('span', { class: `u-bval ${r.state === 'ok' ? '' : r.state}` }, of(r.used, r.limit))),
       r.limit > 0 ? meter(r.used, r.limit, r.state === 'ok' ? '' : r.state) : null));
   }
-  if (!b.repos.length) rows.push(h('div', { class: 'hint' }, 'No gh-assistant agent calls today.'));
+  if (!b.repos.length) rows.push(h('div', { class: 'hint' }, t('budget.noCallsToday')));
   let note = null;
-  if (b.state === 'near') note = h('div', { class: 'notice warn' }, 'Close to a daily limit. When it is reached, jobs stop before their next agent call and watch starts no agent work until local midnight.');
-  if (b.state === 'unknown') note = h('div', { class: 'notice warn' }, 'Some job files could not be read, so today\'s usage is unknown. Day budgets pause agent work until they are fixed or removed.');
-  if (b.state === 'over') note = h('div', { class: 'notice warn' }, 'A daily limit is reached. Watch starts no agent work until local midnight; scans and claim renewals go on. Raise the limit in budget to continue today.');
+  if (b.state === 'near') note = h('div', { class: 'notice warn' }, t('budget.nearNote'));
+  if (b.state === 'unknown') note = h('div', { class: 'notice warn' }, t('budget.unknownNote'));
+  if (b.state === 'over') note = h('div', { class: 'notice warn' }, t('budget.overNote'));
   return h('section', { class: `panel u-budget ${b.state}` },
-    h('header', null, h('h2', null, 'gh-assistant budget'), h('span', { class: `meta u-bstate ${b.state}` }, STATE_WORDS[b.state] || '')),
+    h('header', null, h('h2', null, t('budget.title')), h('span', { class: `meta u-bstate ${b.state}` }, stateWord(b.state))),
     h('div', { class: 'body' },
       note,
       h('div', { class: 'u-brows' }, rows),
       h('dl', { class: 'kv u-bkv' },
-        h('dt', null, 'Per job'), h('dd', null, limitText(b.perJobTokens)),
-        h('dt', null, 'Per repository a day'), h('dd', null, limitText(b.perRepoDayTokens)),
-        h('dt', null, 'Claude max turns'), h('dd', null, b.claudeMaxTurns > 0 ? String(b.claudeMaxTurns) : 'CLI default')),
-      h('p', { class: 'hint' }, b.countCacheReads
-        ? 'Budgets count only the agent calls gh-assistant makes, all four token kinds. Your own Claude Code and Codex sessions are shown on this page but never count against them.'
-        : 'Budgets count only the agent calls gh-assistant makes: input, output and cache write. Cache reads are shown but not counted unless budget.countCacheReads is set. Your own Claude Code and Codex sessions never count.')));
+        h('dt', null, t('budget.perJob')), h('dd', null, limitText(b.perJobTokens)),
+        h('dt', null, t('budget.perRepoDay')), h('dd', null, limitText(b.perRepoDayTokens)),
+        h('dt', null, t('budget.maxTurns')), h('dd', null, b.claudeMaxTurns > 0 ? String(b.claudeMaxTurns) : t('budget.cliDefault'))),
+      h('p', { class: 'hint' }, b.countCacheReads ? t('budget.countsAll') : t('budget.countsNoCache'))));
 }
 
 // steps ranks each day with usage among the days with usage: ceil(4 × rank
@@ -155,18 +193,18 @@ function calendar(rep, redraw) {
   // column is named only when the next label is far enough away to fit.
   const months = weeks.map((w) => {
     const day = w.find((x) => x && parseDay(x).getDate() === 1);
-    return day ? MONTHS[parseDay(day).getMonth()] : '';
+    return day ? monthName(parseDay(day)) : '';
   });
-  if (!months[0] && !months.slice(1, 3).some(Boolean)) months[0] = MONTHS[parseDay(days[0].day).getMonth()];
+  if (!months[0] && !months.slice(1, 3).some(Boolean)) months[0] = monthName(parseDay(days[0].day));
   const sel = byDay[ui.selected];
   const selD = sel.d;
-  // The selected day, written out: its total, the four kinds and the part
-  // gh-assistant's own calls used.
+  // The selected day, written out: its total, the four kinds and, for
+  // every agent, the part gh-assistant's own calls used.
   const detail = h('div', { class: 'u-cal-detail', 'aria-live': 'polite' },
-    h('div', { class: 'u-stat-label' }, ui.selected === rep.today ? `Today, ${dayLabel(ui.selected)}` : dayLabel(ui.selected)),
+    h('div', { class: 'u-stat-label' }, ui.selected === rep.today ? t('usage.todayDay', { day: dayLabel(ui.selected) }) : dayLabel(ui.selected)),
     h('div', { class: 'u-stat-value', title: full(selD.total) }, short(selD.total)),
-    selD.total ? stacked(selD.usage) : h('div', { class: 'hint' }, 'No agent usage on this day.'),
-    h('div', { class: 'hint u-cal-own' }, selD.own ? `gh-assistant's own calls: ${short(selD.own)}` : 'No gh-assistant calls on this day.'));
+    selD.total ? stacked(selD.usage) : h('div', { class: 'hint' }, own(rep) ? t('usage.noOwnDay') : t('usage.noDay')),
+    own(rep) ? null : h('div', { class: 'hint u-cal-own' }, selD.own ? t('usage.ownDay', { n: short(selD.own) }) : t('usage.noOwnDay')));
   const grid = h('div', { class: 'u-cal-grid' },
     weeks.map((w, wi) => h('div', { class: 'u-cal-week' },
       h('span', { class: 'u-cal-month', 'aria-hidden': 'true' }, months[wi]),
@@ -181,18 +219,18 @@ function calendar(rep, redraw) {
           on: { click: () => { ui.selected = day; redraw(false); } },
         });
       }))));
-  return panel('Daily tokens', 'last 12 weeks, all agents',
+  return panel(t('usage.daily'), own(rep) ? t('usage.dailyMetaOwn') : t('usage.dailyMeta'),
     h('div', { class: 'body u-cal-body' },
       h('div', { class: 'u-cal-side' },
         h('div', { class: 'u-cal' },
-          h('div', { class: 'u-cal-days', 'aria-hidden': 'true' }, h('span', { class: 'u-cal-month' }), WEEKDAYS.map((w) => h('span', null, w))),
+          h('div', { class: 'u-cal-days', 'aria-hidden': 'true' }, h('span', { class: 'u-cal-month' }), weekdayRows().map((w) => h('span', null, w))),
           h('div', { class: 'u-cal-scroll' }, grid)),
-        h('div', { class: 'u-cal-legend', 'aria-hidden': 'true' }, h('span', null, 'Less'), [0, 1, 2, 3, 4].map((s) => h('span', { class: `u-cell s${s}` })), h('span', null, 'More'))),
+        h('div', { class: 'u-cal-legend', 'aria-hidden': 'true' }, h('span', null, t('usage.less')), [0, 1, 2, 3, 4].map((s) => h('span', { class: `u-cell s${s}` })), h('span', null, t('usage.more')))),
       detail));
 }
 
 function meterRows(groups, name) {
-  if (!groups.length) return h('div', { class: 'empty small' }, 'No usage in this period.');
+  if (!groups.length) return h('div', { class: 'empty small' }, t('usage.noPeriod'));
   const top = groups[0].total || 1;
   return h('div', { class: 'u-rows' }, groups.map((g) => h('div', { class: 'u-row' },
     h('span', { class: 'u-row-name', title: name(g) }, name(g)),
@@ -203,67 +241,76 @@ function meterRows(groups, name) {
 const PROVIDER_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 
 function kindCells(u) {
-  return KINDS.map((k) => h('td', { class: 'num u-kind', title: full(u[k.id] || 0) }, short(u[k.id] || 0)));
+  return KIND_IDS.map((k) => h('td', { class: 'num u-kind', title: full(u[k] || 0) }, short(u[k] || 0)));
 }
 
 function projects(rep) {
-  if (!rep.projects.length) return panel('By project', '', h('div', { class: 'empty small' }, 'No usage in this period.'));
-  return panel('By project', 'working directory of each session', h('div', { class: 'table-wrap' }, h('table', { class: 'data u-table' },
-    h('thead', null, h('tr', null, h('th', null, 'Project'), KINDS.map((k) => h('th', { class: 'num u-kind' }, k.label)), h('th', { class: 'num' }, 'Total'))),
+  if (!rep.projects.length) return panel(t('usage.byProject'), '', h('div', { class: 'empty small' }, t('usage.noPeriod')));
+  return panel(t('usage.byProject'), own(rep) ? t('usage.projectMetaOwn') : t('usage.projectMeta'), h('div', { class: 'table-wrap' }, h('table', { class: 'data u-table' },
+    h('thead', null, h('tr', null, h('th', null, t('usage.project')), kinds().map((k) => h('th', { class: 'num u-kind' }, k.label)), h('th', { class: 'num' }, t('usage.total')))),
     h('tbody', null, rep.projects.slice(0, 25).map((g) => h('tr', null,
       h('td', { class: 'mono u-name', title: g.name }, g.name), kindCells(g.usage), h('td', { class: 'num strong', title: full(g.total) }, short(g.total))))))),
-  rep.projects.length > 25 ? h('div', { class: 'body hint' }, `${rep.projects.length - 25} smaller projects not shown.`) : null);
+  rep.projects.length > 25 ? h('div', { class: 'body hint' }, t('usage.moreProjects', { n: rep.projects.length - 25 })) : null);
 }
 
 function jobs(rep) {
   const b = rep.budget;
   if (!rep.jobs.length) {
-    return panel('By gh-assistant job', '', h('div', { class: 'empty small' }, h('strong', null, 'No job used tokens in this period'), 'Each agent call a job makes records its usage in the job file.'));
+    return panel(t('usage.byJob'), '', h('div', { class: 'empty small' }, h('strong', null, t('usage.noJobs')), t('usage.noJobsBody')));
   }
-  return panel('By gh-assistant job', 'own calls, plus other sessions in the job worktree', h('div', { class: 'table-wrap' }, h('table', { class: 'data u-table' },
-    h('thead', null, h('tr', null, h('th', null, 'Job'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num' }, 'Own'), h('th', { class: 'num' }, 'In worktree'), h('th', null, 'Job budget'))),
+  const mine = own(rep);
+  return panel(t('usage.byJob'), mine ? t('usage.jobMetaOwn') : t('usage.jobMeta'), h('div', { class: 'table-wrap' }, h('table', { class: 'data u-table' },
+    h('thead', null, h('tr', null, h('th', null, t('usage.job')), h('th', { class: 'num u-calls' }, t('usage.calls')), h('th', { class: 'num' }, t('usage.own')),
+      mine ? null : h('th', { class: 'num' }, t('usage.inWorktree')), h('th', null, t('usage.jobBudget')))),
     h('tbody', null, rep.jobs.map((j) => {
       const state = b.perJobTokens > 0 ? (j.allTime >= b.perJobTokens ? 'over' : j.allTime * 5 >= b.perJobTokens * 4 ? 'near' : '') : '';
       return h('tr', null,
         h('td', { class: 'u-name' }, h('a', { href: `#/jobs/${encodeURIComponent(j.id)}` }, j.upstream ? `${j.upstream}#${j.issue}` : j.id), j.title ? h('div', { class: 'faint small u-title', title: j.title }, j.title) : null),
-        h('td', { class: 'num' }, String(j.calls)),
+        h('td', { class: 'num u-calls' }, String(j.calls)),
         h('td', { class: 'num', title: full(total(j.own)) }, short(total(j.own))),
-        h('td', { class: 'num', title: full(total(j.logged)) }, total(j.logged) ? short(total(j.logged)) : '–'),
-        h('td', { class: 'u-jbudget' }, b.perJobTokens > 0 ? [meter(j.allTime, b.perJobTokens, state), h('span', { class: `small ${state ? 'u-bval ' + state : 'faint'}` }, `${short(j.allTime)} of ${short(b.perJobTokens)}`)] : h('span', { class: 'faint small' }, 'unlimited')));
+        mine ? null : h('td', { class: 'num', title: full(total(j.logged)) }, total(j.logged) ? short(total(j.logged)) : '–'),
+        h('td', { class: 'u-jbudget' }, b.perJobTokens > 0 ? [meter(j.allTime, b.perJobTokens, state), h('span', { class: `small ${state ? 'u-bval ' + state : 'faint'}` }, t('budget.of', { used: short(j.allTime), limit: short(b.perJobTokens) }))] : h('span', { class: 'faint small' }, t('budget.unlimited'))));
     })))));
 }
 
 function sources(rep) {
-  const parts = rep.sources.map((s) => `${PROVIDER_NAMES[s.provider] || s.provider}: ${s.dir}${s.found ? '' : ' (not found)'}`);
-  return h('p', { class: 'hint u-foot' }, `Read-only from ${parts.join(' · ')}. Indexed ${ago(rep.indexedAt) || 'just now'}`,
-    h('span', { title: stamp(rep.indexedAt) }, ''), '. Only counts, models, days and project names are kept; no prompt or response text.');
+  if (own(rep)) return h('p', { class: 'hint u-foot' }, t('usage.footOwn'));
+  const parts = rep.sources.map((s) => `${PROVIDER_NAMES[s.provider] || s.provider}: ${s.dir}${s.found ? '' : t('usage.notFound')}`);
+  return h('p', { class: 'hint u-foot' }, t('usage.foot', { sources: parts.join(' · '), ago: ago(rep.indexedAt) || t('common.justNow') }),
+    h('span', { title: stamp(rep.indexedAt) }, ''), t('usage.footPrivacy'));
 }
 
 function draw(root, ctx, rep, redraw) {
-  ctx.setContext('Usage', `${short(total(rep.totals.today))} tokens today`);
-  const empty = !rep.calendar.some((d) => d.total > 0) && !rep.providers.length && !rep.jobs.length;
-  const parts = [h('div', { class: 'u-top' }, summary(rep, redraw), budget(rep))];
-  if ((rep.stats.errors || []).length) parts.push(h('div', { class: 'notice warn' }, 'Some logs could not be read:', h('ul', null, rep.stats.errors.map((e) => h('li', null, e)))));
-  if (empty) {
-    parts.push(h('div', { class: 'panel empty' }, h('strong', null, 'No agent usage found'), 'Claude Code and Codex write session logs on this machine as you use them; this page reads them, and gh-assistant\'s own calls, without changing anything.'));
+  ctx.setContext(t('nav.usage'), own(rep) ? t('usage.ctxOwn', { n: short(total(rep.totals.today)) }) : t('usage.ctx', { n: short(total(rep.totals.today)) }));
+  const mine = own(rep);
+  const empty = mine ? !rep.providers.length && !rep.jobs.length : !rep.calendar.some((d) => d.total > 0) && !rep.providers.length && !rep.jobs.length;
+  const parts = [toolbar(redraw), h('div', { class: 'u-top' }, summary(rep), budget(rep))];
+  if ((rep.stats.errors || []).length) parts.push(h('div', { class: 'notice warn' }, mine ? t('usage.jobErrors') : t('usage.logErrors'), h('ul', null, rep.stats.errors.map((e) => h('li', null, e)))));
+  if (empty && mine) {
+    parts.push(h('div', { class: 'panel empty' }, h('strong', null, t('usage.emptyOwn', { n: rep.days })), t('usage.emptyOwnBody')));
+  } else if (empty) {
+    parts.push(h('div', { class: 'panel empty' }, h('strong', null, t('usage.empty')), t('usage.emptyBody')));
   } else {
+    const period = t('usage.lastDays', { n: rep.days });
     parts.push(calendar(rep, redraw),
       h('div', { class: 'two' },
-        panel('By agent', `last ${rep.days} days`, h('div', { class: 'body' }, meterRows(rep.providers, (g) => g.name))),
-        panel('By model', `last ${rep.days} days`, h('div', { class: 'body' }, meterRows(rep.models.slice(0, 10), (g) => `${g.name} · ${PROVIDER_NAMES[g.provider] || g.provider}`)))),
+        panel(t('usage.byAgent'), period, h('div', { class: 'body' }, meterRows(rep.providers, (g) => g.name))),
+        panel(t('usage.byModel'), period, h('div', { class: 'body' }, meterRows(rep.models.slice(0, 10), (g) => `${g.name} · ${PROVIDER_NAMES[g.provider] || g.provider}`)))),
       projects(rep), jobs(rep));
   }
   parts.push(sources(rep));
   clear(root, h('div', { class: 'stack usage' }, parts));
 }
 
+const path = () => `/usage?days=${ui.days}&scope=${ui.scope}`;
+
 export async function renderUsage(root, ctx) {
-  let rep = await api.get(`/usage?days=${ui.days}`);
+  let rep = await api.get(path());
   let seq = 0;
   const redraw = async (fetch) => {
     if (fetch) {
       const mine = ++seq;
-      const next = await api.get(`/usage?days=${ui.days}`);
+      const next = await api.get(path());
       if (mine !== seq) return;
       rep = next;
     }

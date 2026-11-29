@@ -73,10 +73,17 @@ func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) error {
 		}
 		days = n
 	}
+	scope := usage.ScopeAll
+	if v := r.URL.Query().Get("scope"); v != "" {
+		if !usage.ValidScope(v) {
+			return statusErr(http.StatusBadRequest, "scope must be all or own")
+		}
+		scope = v
+	}
 	cfg, _ := s.loadConfig()
 	s.usage.refresh.Lock()
 	now := s.opt.Now()
-	rep, err := usage.Collect(s.opt.Home, cfg, days, usageMinAge, now)
+	rep, err := usage.Collect(s.opt.Home, cfg, days, scope, usageMinAge, now)
 	s.usage.refresh.Unlock()
 	if err != nil {
 		return err
@@ -89,9 +96,12 @@ func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) error {
 			rep.Stats.Errors[i] = strings.ReplaceAll(e, h+string(filepath.Separator), "~"+string(filepath.Separator))
 		}
 	}
-	s.usage.mu.Lock()
-	s.usage.today, s.usage.have, s.usage.computed = rep.Totals.Today.Total(), true, now
-	s.usage.mu.Unlock()
+	// Only the machine-wide report knows every agent's figure for the Board.
+	if scope == usage.ScopeAll {
+		s.usage.mu.Lock()
+		s.usage.today, s.usage.have, s.usage.computed = rep.Totals.Today.Total(), true, now
+		s.usage.mu.Unlock()
+	}
 	writeJSON(w, http.StatusOK, rep)
 	return nil
 }

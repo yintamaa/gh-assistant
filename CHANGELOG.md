@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Console language switch: English and Simplified Chinese for every page, notice and dialog, with an
+  *English / 中文* control in the sidebar (top right on narrow screens). The choice is remembered; without one the
+  browser language decides. Numbers, dates and relative times use `Intl` in the chosen language; data (titles,
+  comment and PR text, logs, repository and model names) is never translated.
+- Usage scope: *All agents on this machine* or *gh-assistant only* at the top of the Usage page, `--scope all|own` on
+  `gh assistant usage` and `GET /api/usage?scope=all|own` (400 on other values). The own scope builds every section
+  (totals, token kinds, daily grid, by agent, model, project and job) from the job files' records alone, without
+  reading the session logs; `all` keeps the previous response.
+
+### Fixed
+
+- The console's watch status no longer shows an empty time when `watch.json` has no stop time.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

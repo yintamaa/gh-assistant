@@ -53,7 +53,16 @@ func TestUsageCommand(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "usage", "index.json")); err != nil {
 		t.Fatal("no index written")
 	}
-	for _, bad := range [][]string{{"usage", "--days", "0"}, {"usage", "--by", "week"}, {"usage", "extra"}} {
+	// gh-assistant only: the codex session is not its own, so nothing.
+	code, out, errOut = runCLI(t, "usage", "--scope", "own", "--by", "model")
+	if code != 0 || !strings.Contains(out, "gh-assistant only: today 0") || !strings.Contains(out, "no gh-assistant agent calls recorded in the last 7 days") || strings.Contains(out, "gpt-test") {
+		t.Fatalf("scope own: code=%d err=%q\n%s", code, errOut, out)
+	}
+	code, out, _ = runCLI(t, "usage", "--scope", "own", "--json")
+	if code != 0 || !strings.Contains(out, `"scope": "own"`) {
+		t.Fatalf("scope own json: code=%d\n%s", code, out)
+	}
+	for _, bad := range [][]string{{"usage", "--days", "0"}, {"usage", "--by", "week"}, {"usage", "extra"}, {"usage", "--scope", "mine"}} {
 		if code, _, _ := runCLI(t, bad...); code != 2 {
 			t.Fatalf("%v: code %d", bad, code)
 		}

@@ -45,7 +45,7 @@ Commands:
                                  post "Abandon:" on a live claim and stop the job
   watch [--once]                 scan for new issues and babysit open jobs until interrupted
   usage [--days 7|30] [--json]    token usage of every local Claude Code and Codex session, and budgets
-        [--by day|model|project|provider|job]
+        [--by day|model|project|provider|job] [--scope all|own]
   serve [--addr 127.0.0.1:7777]  local web console: board, approvals, job details, repos, agents
         [--open]
   version                        print the version

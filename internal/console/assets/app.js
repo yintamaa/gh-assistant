@@ -1,7 +1,7 @@
 // gh-assistant console: shell, routing and polling. Views live in js/.
 import { h, clear } from './js/dom.js';
 import * as api from './js/api.js';
-import { ago, icon } from './js/fmt.js';
+import { ago, icon, isTime } from './js/fmt.js';
 import { renderBoard } from './js/board.js';
 import { renderInbox } from './js/inbox.js';
 import { renderJob } from './js/job.js';
@@ -9,18 +9,20 @@ import { renderRepos } from './js/repos.js';
 import { renderAgents } from './js/agents.js';
 import { renderWatch } from './js/watch.js';
 import { renderUsage, short } from './js/usage.js';
+import { t, LOCALES, locale, setLocale, onLocaleChange, applyLang } from './js/i18n.js';
 
 const POLL_MS = 4000;
 
+// Labels and titles are message keys, looked up when drawn.
 const routes = [
-  { id: 'board', path: '#/board', label: 'Board', icon: 'board', title: 'Board', render: renderBoard, live: true },
-  { id: 'inbox', path: '#/inbox', label: 'Needs you', icon: 'inbox', title: 'Needs you', render: renderInbox, live: true },
-  { id: 'repos', path: '#/repos', label: 'Repos', icon: 'repo', title: 'Repositories', render: renderRepos, live: false },
-  { id: 'agents', path: '#/agents', label: 'Agents', icon: 'agent', title: 'Agents', render: renderAgents, live: false },
-  { id: 'watch', path: '#/watch', label: 'Watch', icon: 'watch', title: 'Watch', render: renderWatch, live: true },
-  { id: 'usage', path: '#/usage', label: 'Usage', icon: 'usage', title: 'Usage', render: renderUsage, live: false },
+  { id: 'board', path: '#/board', label: () => t('nav.board'), icon: 'board', title: () => t('nav.board'), render: renderBoard, live: true },
+  { id: 'inbox', path: '#/inbox', label: () => t('nav.inbox'), icon: 'inbox', title: () => t('nav.inbox'), render: renderInbox, live: true },
+  { id: 'repos', path: '#/repos', label: () => t('nav.repos'), icon: 'repo', title: () => t('title.repos'), render: renderRepos, live: false },
+  { id: 'agents', path: '#/agents', label: () => t('nav.agents'), icon: 'agent', title: () => t('nav.agents'), render: renderAgents, live: false },
+  { id: 'watch', path: '#/watch', label: () => t('nav.watch'), icon: 'watch', title: () => t('nav.watch'), render: renderWatch, live: true },
+  { id: 'usage', path: '#/usage', label: () => t('nav.usage'), icon: 'usage', title: () => t('nav.usage'), render: renderUsage, live: false },
 ];
-const jobRoute = { id: 'job', title: 'Job', render: renderJob, live: true };
+const jobRoute = { id: 'job', title: () => t('title.job'), render: renderJob, live: true };
 
 const ui = {};
 let overview = null;
@@ -41,13 +43,13 @@ function parseHash() {
 
 function shell() {
   ui.counts = {};
-  const nav = h('nav', { class: 'nav', 'aria-label': 'Sections' }, routes.map((r) => {
+  const nav = h('nav', { class: 'nav', 'aria-label': t('nav.aria') }, routes.map((r) => {
     const count = h('span', { class: 'count', hidden: true });
     ui.counts[r.id] = count;
-    return h('a', { href: r.path, 'data-route': r.id }, icon(r.icon), h('span', { class: 'label' }, r.label), count);
+    return h('a', { href: r.path, 'data-route': r.id }, icon(r.icon), h('span', { class: 'label' }, r.label()), count);
   }));
   ui.nav = nav;
-  ui.version = h('div', { class: 'rail-foot' });
+  ui.version = h('div', { class: 'ver' });
   ui.title = h('h1');
   ui.context = h('span', { class: 'context' });
   ui.watch = h('span');
@@ -58,14 +60,14 @@ function shell() {
   app.className = 'shell';
   clear(app,
     h('aside', { class: 'rail' },
-      h('a', { class: 'brand', href: '#/board', 'aria-label': 'gh-assistant console' },
+      h('a', { class: 'brand', href: '#/board', 'aria-label': t('app.brandAria') },
         h('span', { class: 'brand-mark' }, icon('pr')),
-        h('span', { class: 'brand-text' }, h('strong', null, 'gh-assistant'), h('span', null, 'console'))),
-      nav, ui.version),
+        h('span', { class: 'brand-text' }, h('strong', null, 'gh-assistant'), h('span', null, t('app.console')))),
+      nav, h('div', { class: 'rail-foot' }, langSwitch(), ui.version)),
     h('div', { class: 'main' },
       ui.topbar = h('header', { class: 'topbar' }, h('div', { class: 'heading' }, ui.title, ui.context),
         h('div', { class: 'right' }, ui.usage, ui.watch, ui.fresh,
-          h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, icon('resume', 'sm'), 'Refresh'))),
+          h('button', { class: 'btn quiet small', type: 'button', on: { click: () => tick(true) } }, icon('resume', 'sm'), t('app.refresh')))),
       ui.view));
 }
 
@@ -88,14 +90,18 @@ function paintChrome() {
     ui.counts.inbox.textContent = String(n);
     const w = overview.watch;
     const dot = h('span', { class: `dot ${w.running ? 'on' : 'off'}` });
-    let words = 'watch not running';
-    if (w.running && w.status) words = `watch running · scanned ${ago(w.status.lastScan) || 'not yet'}`;
-    else if (w.found && w.status) words = `watch stopped ${ago(w.status.stoppedAt || w.status.heartbeatAt)}`;
+    let words = t('app.watchOff');
+    if (w.running && w.status) words = t('app.watchOn', { ago: ago(w.status.lastScan) || t('common.notYet') });
+    else if (w.found && w.status) {
+      const when = ago(isTime(w.status.stoppedAt) ? w.status.stoppedAt : w.status.heartbeatAt);
+      words = when ? t('app.watchStopped', { ago: when }) : t('app.watchStoppedPlain');
+    }
     clear(ui.watch, h('a', { href: '#/watch', class: 'watch-pill' }, dot, words));
     paintUsage(route.id === 'board' ? overview.usage : null);
   }
-  const when = lastOK ? `updated ${ago(new Date(lastOK).toISOString())}` : '';
-  ui.fresh.textContent = failed ? `${failed}${when ? ' · last ' + when : ''}` : when;
+  const when = lastOK ? t('app.updated', { ago: ago(new Date(lastOK).toISOString()) }) : '';
+  const fail = failed === 'unreachable' ? t('app.unreachable') : failed ? t('app.refreshFailed', { error: failed }) : '';
+  ui.fresh.textContent = fail ? `${fail}${when ? ' · ' + t('app.last', { when }) : ''}` : when;
   ui.fresh.className = failed ? 'fresh stale' : 'fresh';
 }
 
@@ -105,11 +111,11 @@ function paintChrome() {
 function paintUsage(u) {
   ui.usage.hidden = !u;
   if (!u) return;
-  const own = u.limit > 0 ? `${short(u.own)} of ${short(u.limit)}` : short(u.own);
+  const own = u.limit > 0 ? t('budget.of', { used: short(u.own), limit: short(u.limit) }) : short(u.own);
   ui.usage.className = `usage-pill ${u.state === 'ok' ? '' : u.state}`;
-  ui.usage.setAttribute('title', 'Tokens today. gh-assistant\'s own calls count against budget.perDayTokens; all agents include your own sessions.');
-  clear(ui.usage, h('span', { class: 'faint' }, 'Today'), h('strong', null, own), h('span', { class: 'faint' }, 'gh-assistant'),
-    u.machine >= 0 ? h('span', { class: 'u-machine' }, h('span', { class: 'sep' }, '·'), h('strong', null, short(u.machine)), h('span', { class: 'faint' }, 'all agents')) : null);
+  ui.usage.setAttribute('title', t('app.usageTitle'));
+  clear(ui.usage, h('span', { class: 'faint' }, t('usage.today')), h('strong', null, own), h('span', { class: 'faint' }, 'gh-assistant'),
+    u.machine >= 0 ? h('span', { class: 'u-machine' }, h('span', { class: 'sep' }, '·'), h('strong', null, short(u.machine)), h('span', { class: 'faint' }, t('app.allAgents'))) : null);
 }
 
 async function tick(force) {
@@ -119,8 +125,8 @@ async function tick(force) {
     lastOK = Date.now();
     failed = '';
   } catch (err) {
-    if (err.status === 401) return showLogin();
-    failed = err.status ? `refresh failed: ${err.message}` : 'cannot reach gh-assistant serve';
+    if (err.status === 401) { loggedIn = false; return showLogin(); }
+    failed = err.status ? err.message : 'unreachable';
   }
   paintChrome();
 }
@@ -137,9 +143,9 @@ async function navigate() {
   const { route, arg } = parseHash();
   const id = ++navSeq;
   const live = () => id === navSeq;
-  const root = h('div', { class: 'page' }, h('div', { class: 'empty' }, 'Loading…'));
+  const root = h('div', { class: 'page' }, h('div', { class: 'empty' }, t('common.loading')));
   clear(ui.view, root);
-  setContext(route.title, '');
+  setContext(route.title(), '');
   current = { route, arg, refresh: null, id };
   const ctx = {
     arg, overview, session,
@@ -150,7 +156,7 @@ async function navigate() {
     const refresh = await route.render(root, ctx);
     if (live()) current.refresh = refresh ? async (ov) => { if (live()) await refresh(ov); } : null;
   } catch (err) {
-    if (err.status === 401) return showLogin();
+    if (err.status === 401) { loggedIn = false; return showLogin(); }
     if (live()) clear(root, h('div', { class: 'notice error' }, err.message));
   }
   if (live()) paintChrome();
@@ -161,19 +167,47 @@ function showLogin() {
   const app = document.getElementById('app');
   app.className = '';
   clear(app, h('div', { class: 'empty login' },
-    h('strong', null, 'Open the console from the URL that gh assistant serve printed'),
-    'The address carries the token for this run of the console; opening it starts your session. Restarting gh assistant serve prints a new one.'));
+    h('strong', null, t('app.loginTitle')),
+    t('app.loginBody'),
+    h('div', { class: 'login-lang' }, langSwitch())));
+}
+
+// langSwitch is the English / 中文 control; switching draws everything
+// again in place, without a reload.
+function langSwitch() {
+  return h('div', { class: 'lang', role: 'group', 'aria-label': t('app.language') }, LOCALES.map((l) => h('button', {
+    class: 'lang-btn', type: 'button', lang: l.id, 'aria-pressed': locale() === l.id ? 'true' : 'false', title: l.name,
+    on: { click: () => setLocale(l.id) },
+  }, h('span', { class: 'long' }, l.name), h('span', { class: 'short', 'aria-hidden': 'true' }, l.short))));
+}
+
+let loggedIn = false;
+
+function redrawAll() {
+  if (!loggedIn) return showLogin();
+  const y = window.scrollY;
+  shell();
+  paintVersion();
+  navigate().then(() => window.scrollTo(0, y));
+}
+
+function paintVersion() {
+  ui.version.textContent = `${session.version || 'dev'} · ${session.config || ''}`;
 }
 
 async function start() {
+  applyLang();
+  document.title = 'gh-assistant';
+  onLocaleChange(redrawAll);
   api.takeKey();
   try {
     session = await api.session();
   } catch (err) {
     return showLogin();
   }
+  loggedIn = true;
   shell();
-  ui.version.textContent = `${session.version || 'dev'} · ${session.config || ''}`;
+  paintVersion();
   if (!location.hash) history.replaceState(null, '', '#/board');
   try { overview = await api.get('/overview'); lastOK = Date.now(); } catch (_) { /* shown by tick */ }
   window.addEventListener('hashchange', navigate);

@@ -84,7 +84,7 @@ gh assistant serve --open                        # the same jobs and config in a
 | `run <owner/repo>#<issue> [--dry-run] [--yes] [--until STAGE]` | Creates the job (agents pinned now) or resumes it, then runs the stages below. `--dry-run` only prints the plan. `--yes` approves confirm gates; `--until` stops after a stage. |
 | `babysit [<repo>#<issue>] [--yes]` | One pass over open PRs: merge the base branch on conflicts, fix failing checks (check runs and commit statuses) caused by the change or ask a maintainer to re-run unrelated ones, act on new review comments. Marks merged or closed PRs done and removes their worktrees. |
 | `abandon <repo>#<issue> --reason TEXT [--yes]` | Posts `Abandon: <reason>` on a live claim and stops the job. |
-| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--json]` | Token usage of every Claude Code and Codex session on this machine and of gh-assistant's own calls, with today's budget status. Refreshes the usage index first. See [Usage and budgets](#usage-and-budgets). |
+| `usage [--days 7\|30] [--by day\|model\|project\|provider\|job] [--scope all\|own] [--json]` | Token usage of every Claude Code and Codex session on this machine and of gh-assistant's own calls, with today's budget status. Refreshes the usage index first; `--scope own` counts gh-assistant's own calls only. See [Usage and budgets](#usage-and-budgets). |
 | `serve [--addr 127.0.0.1:7777] [--open]` | Runs the local web console (see [Web console](#web-console)) until Ctrl-C. A non-loopback `--addr` also needs `--allow-remote`. |
 | `watch [--once] [--yes]` | Scans for new issues every `watch.scanSeconds` (ignoring issues younger than `watch.graceSeconds` or older than the profile's `scan.maxAgeHours`), reports new candidates (or starts jobs with `watch.autoRun`), renews claims and babysits open jobs every `watch.babysitSeconds` (also between autoRun jobs). Re-reads the config before every pass, so edits to gates, pools, profiles, `repos` and intervals apply from the next pass; an invalid config is reported once and the last good one is kept. `--once` exits non-zero if anything in the pass failed. |
 
@@ -144,6 +144,11 @@ gh assistant serve --open
 The page polls the JSON API every few seconds while it is visible. It is built from the Go standard library and
 embedded files (no Node toolchain, no CDN), works offline, and follows the system light or dark theme.
 
+The console is available in English and Simplified Chinese. The *English / 中文* switch sits at the bottom of the
+sidebar (top right on narrow screens) and redraws the page in place; without a saved choice the browser language
+decides (`zh*` opens in Chinese). Numbers, dates and relative times follow the chosen language. Data is never
+translated: issue titles, comment and PR text, logs, repository and model names stay as they are.
+
 Security:
 
 - It listens on `127.0.0.1` only. A non-loopback address needs both an explicit `--addr` and `--allow-remote`; anyone
@@ -202,6 +207,11 @@ jobs done, cleaning up and merging the base branch need no agent, and a step tha
 babysit stage), and new candidates, left unseen meanwhile, are started. Resume in the console or `run` continues a
 job sooner once you raise a limit. If a job file cannot be read, today's usage is unknown and day budgets pause agent
 work until it is fixed. Your own Claude Code and Codex sessions are shown next to them but never count against them.
+
+To see gh-assistant's own calls on their own, choose *gh-assistant only* at the top of the Usage page (the choice is
+remembered), run `gh assistant usage --scope own`, or call `GET /api/usage?days=N&scope=own`. Every section then
+counts only the usage recorded in the job files, review sessions included: totals, token kinds, the daily grid, by
+agent, by model, by project (the job's repository) and by job. The default scope, `all`, is the machine-wide report.
 `claudeMaxTurns` is passed to `claude -p --max-turns`; agent timeouts are unchanged.
 
 ![Usage: all agents on this machine, the daily grid and gh-assistant's budget](docs/images/console-usage.png)
