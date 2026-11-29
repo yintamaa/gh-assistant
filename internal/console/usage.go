@@ -74,8 +74,9 @@ func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) error {
 		days = n
 	}
 	scope := usage.ScopeAll
-	if v := r.URL.Query().Get("scope"); v != "" {
-		if !usage.ValidScope(v) {
+	if vs, ok := r.URL.Query()["scope"]; ok {
+		v := vs[0]
+		if len(vs) > 1 || !usage.ValidScope(v) {
 			return statusErr(http.StatusBadRequest, "scope must be all or own")
 		}
 		scope = v

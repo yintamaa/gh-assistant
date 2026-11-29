@@ -442,6 +442,7 @@ export default {
   'usage.emptyOwnBody': '任务的每次 agent 调用（分诊、实现、评审、回复）都会把 token 记入任务文件；该时间段内没有记录。选择“本机全部 agent”可查看所有会话。',
   'usage.empty': '未找到 agent 用量',
   'usage.emptyBody': 'Claude Code 和 Codex 在使用时会在本机写入会话日志；本页只读这些日志和 gh-assistant 自身的调用，不做任何修改。',
+  'usage.loadFailed': '无法加载报表：{error}',
   'usage.lastDays': '近 {n} 天',
   'usage.byAgent': '按 agent',
   'usage.byModel': '按模型',
@@ -462,6 +463,6 @@ export default {
   'budget.perRepoDay': '每仓库每日',
   'budget.maxTurns': 'Claude 最大轮数',
   'budget.cliDefault': 'CLI 默认值',
-  'budget.countsAll': '预算只统计 gh-assistant 发起的 agent 调用，包含全部四种 token 类型。你自己的 Claude Code 和 Codex 会话会显示在本页，但从不计入预算。',
+  'budget.countsAll': '预算只统计 gh-assistant 发起的 agent 调用，包含全部四种 token 类型。你自己的 Claude Code 和 Codex 会话从不计入预算。',
   'budget.countsNoCache': '预算只统计 gh-assistant 发起的 agent 调用：输入、输出和缓存写入。缓存读取会显示，但除非设置 budget.countCacheReads，否则不计入。你自己的 Claude Code 和 Codex 会话从不计入。',
 };

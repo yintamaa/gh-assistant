@@ -444,6 +444,7 @@ export default {
   'usage.emptyOwnBody': 'Every agent call a job makes (triage, implement, review, replies) records its tokens in the job file; none was recorded in this period. Choose All agents on this machine to see every session.',
   'usage.empty': 'No agent usage found',
   'usage.emptyBody': "Claude Code and Codex write session logs on this machine as you use them; this page reads them, and gh-assistant's own calls, without changing anything.",
+  'usage.loadFailed': 'Could not load the report: {error}',
   'usage.lastDays': 'last {n} days',
   'usage.byAgent': 'By agent',
   'usage.byModel': 'By model',
@@ -464,6 +465,6 @@ export default {
   'budget.perRepoDay': 'Per repository a day',
   'budget.maxTurns': 'Claude max turns',
   'budget.cliDefault': 'CLI default',
-  'budget.countsAll': 'Budgets count only the agent calls gh-assistant makes, all four token kinds. Your own Claude Code and Codex sessions are shown on this page but never count against them.',
+  'budget.countsAll': 'Budgets count only the agent calls gh-assistant makes, all four token kinds. Your own Claude Code and Codex sessions never count against them.',
   'budget.countsNoCache': 'Budgets count only the agent calls gh-assistant makes: input, output and cache write. Cache reads are shown but not counted unless budget.countCacheReads is set. Your own Claude Code and Codex sessions never count.',
 };

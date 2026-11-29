@@ -71,7 +71,7 @@ func TestUsageEndpoint(t *testing.T) {
 	if code := h.getJSON("/api/usage?days=7&scope=all", &all); code != 200 || all["scope"] != nil || all["totals"] == nil {
 		t.Fatalf("usage scope=all: %d %v", code, all["scope"])
 	}
-	for _, bad := range []string{"mine", "ALL", "own,all"} {
+	for _, bad := range []string{"mine", "ALL", "own,all", "", "own&scope=all"} {
 		if code := h.getJSON("/api/usage?scope="+bad, nil); code != http.StatusBadRequest {
 			t.Fatalf("scope=%s: %d", bad, code)
 		}

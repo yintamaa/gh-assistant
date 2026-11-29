@@ -139,7 +139,7 @@ function schedule() {
 // Each navigation renders into its own node, attached only while it is the
 // current one, so a slow response from a page the user already left cannot
 // draw over the page they are on.
-async function navigate() {
+async function navigate(relocale) {
   const { route, arg } = parseHash();
   const id = ++navSeq;
   const live = () => id === navSeq;
@@ -149,6 +149,8 @@ async function navigate() {
   current = { route, arg, refresh: null, id };
   const ctx = {
     arg, overview, session,
+    // relocale: the same page drawn again in another language; drafts stay.
+    relocale: relocale === true,
     setContext: (title, context) => { if (live()) setContext(title, context); },
     navigate: (hash) => { location.hash = hash; },
   };
@@ -188,7 +190,7 @@ function redrawAll() {
   const y = window.scrollY;
   shell();
   paintVersion();
-  navigate().then(() => window.scrollTo(0, y));
+  navigate(true).then(() => window.scrollTo(0, y));
 }
 
 function paintVersion() {

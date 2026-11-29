@@ -30,7 +30,7 @@ function savedScope() {
   }
 }
 
-const ui = { days: 30, scope: savedScope(), selected: '' };
+const ui = { days: 30, scope: savedScope(), selected: '', error: '' };
 
 // short formats a token count in the console's language: 950, 12.3K,
 // 4.5M (950、1.2万、450万).
@@ -94,14 +94,11 @@ function segmented(label, options, isOn, pick) {
 }
 
 // toolbar holds the scope (every agent, or gh-assistant only) and the
-// period; both fetch the report again.
+// period; both fetch the report again, and the choice is kept only once
+// that report has arrived.
 function toolbar(redraw) {
-  const scope = segmented(t('usage.scopeAria'), [['all', t('usage.scopeAll')], ['own', t('usage.scopeOwn')]], (v) => ui.scope === v, (v) => {
-    ui.scope = v;
-    try { localStorage.setItem(SCOPE_KEY, v); } catch (_) { /* private mode: this visit only */ }
-    redraw(true);
-  });
-  const range = segmented(t('usage.periodAria'), RANGES.map((n) => [n, t('usage.days', { n })]), (v) => ui.days === v, (v) => { ui.days = v; redraw(true); });
+  const scope = segmented(t('usage.scopeAria'), [['all', t('usage.scopeAll')], ['own', t('usage.scopeOwn')]], (v) => ui.scope === v, (v) => redraw(true, { scope: v }));
+  const range = segmented(t('usage.periodAria'), RANGES.map((n) => [n, t('usage.days', { n })]), (v) => ui.days === v, (v) => redraw(true, { days: v }));
   return h('div', { class: 'filters u-toolbar' }, scope, h('div', { class: 'ftools' }, range));
 }
 
@@ -283,12 +280,15 @@ function sources(rep) {
 function draw(root, ctx, rep, redraw) {
   ctx.setContext(t('nav.usage'), own(rep) ? t('usage.ctxOwn', { n: short(total(rep.totals.today)) }) : t('usage.ctx', { n: short(total(rep.totals.today)) }));
   const mine = own(rep);
-  const empty = mine ? !rep.providers.length && !rep.jobs.length : !rep.calendar.some((d) => d.total > 0) && !rep.providers.length && !rep.jobs.length;
-  const parts = [toolbar(redraw), h('div', { class: 'u-top' }, summary(rep), budget(rep))];
+  const anyDay = rep.calendar.some((d) => d.total > 0);
+  const empty = !rep.providers.length && !rep.jobs.length;
+  const parts = [toolbar(redraw), ui.error ? h('div', { class: 'notice error', role: 'alert' }, ui.error) : null, h('div', { class: 'u-top' }, summary(rep), budget(rep))];
   if ((rep.stats.errors || []).length) parts.push(h('div', { class: 'notice warn' }, mine ? t('usage.jobErrors') : t('usage.logErrors'), h('ul', null, rep.stats.errors.map((e) => h('li', null, e)))));
   if (empty && mine) {
+    // The 12-week grid still shows older calls outside the period.
+    if (anyDay) parts.push(calendar(rep, redraw));
     parts.push(h('div', { class: 'panel empty' }, h('strong', null, t('usage.emptyOwn', { n: rep.days })), t('usage.emptyOwnBody')));
-  } else if (empty) {
+  } else if (empty && !anyDay) {
     parts.push(h('div', { class: 'panel empty' }, h('strong', null, t('usage.empty')), t('usage.emptyBody')));
   } else {
     const period = t('usage.lastDays', { n: rep.days });
@@ -302,16 +302,35 @@ function draw(root, ctx, rep, redraw) {
   clear(root, h('div', { class: 'stack usage' }, parts));
 }
 
-const path = () => `/usage?days=${ui.days}&scope=${ui.scope}`;
+const path = (o) => `/usage?days=${o.days}&scope=${o.scope}`;
 
 export async function renderUsage(root, ctx) {
-  let rep = await api.get(path());
+  ui.error = '';
+  let rep = await api.get(path(ui));
   let seq = 0;
-  const redraw = async (fetch) => {
+  // redraw(fetch, change): change is a new period or scope, applied only
+  // when its report arrives; a failed fetch keeps what is shown and says so.
+  const redraw = async (fetch, change) => {
     if (fetch) {
       const mine = ++seq;
-      const next = await api.get(path());
+      const want = { days: ui.days, scope: ui.scope, ...(change || {}) };
+      let next;
+      try {
+        next = await api.get(path(want));
+      } catch (err) {
+        if (mine !== seq) return;
+        if (err.status === 401 || !change) throw err;
+        ui.error = t('usage.loadFailed', { error: err.message });
+        draw(root, ctx, rep, redraw);
+        return;
+      }
       if (mine !== seq) return;
+      ui.error = '';
+      if (want.scope !== ui.scope) {
+        try { localStorage.setItem(SCOPE_KEY, want.scope); } catch (_) { /* private mode: this visit only */ }
+      }
+      ui.days = want.days;
+      ui.scope = want.scope;
       rep = next;
     }
     draw(root, ctx, rep, redraw);

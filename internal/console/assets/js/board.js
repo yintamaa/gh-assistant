@@ -165,7 +165,10 @@ function onboarding() {
 }
 
 export async function renderBoard(root, ctx) {
-  ui.abandoning = null;
+  if (!ctx.relocale) {
+    ui.abandoning = null;
+    ui.draft = '';
+  }
   ui.composing = false;
   ui.deferred = false;
   let data = ctx.overview || await api.get('/overview');
