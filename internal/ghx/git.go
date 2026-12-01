@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/yintamaa/gh-assistant/internal/risk"
 )
 
 // Local git operations. They run through the same guarded runner as
@@ -203,6 +206,42 @@ func (c *Client) TrackedDiff(ctx context.Context, dir string) (string, error) {
 // Diff returns the diff of HEAD against base (merge-base form).
 func (c *Client) Diff(ctx context.Context, dir, base string) (string, error) {
 	return c.git(ctx, dir, "diff", base+"...HEAD")
+}
+
+// DiffStat lists the files HEAD changes against base (merge-base form) with
+// the lines added and deleted; binary files count as zero lines. Renames
+// are listed as a deletion and an addition, so both paths are graded.
+func (c *Client) DiffStat(ctx context.Context, dir, base string) ([]risk.FileStat, error) {
+	// Submodule pointer changes count whatever diff.ignoreSubmodules says.
+	out, err := c.git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", "--ignore-submodules=none", base+"...HEAD")
+	if err != nil {
+		return nil, err
+	}
+	return parseNumstat(out), nil
+}
+
+// parseNumstat reads `git diff --numstat -z`: "added\tdeleted\tpath\x00",
+// or for a rename "added\tdeleted\t\x00old\x00new\x00" (the new path counts).
+func parseNumstat(out string) []risk.FileStat {
+	var files []risk.FileStat
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		parts := strings.SplitN(fields[i], "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		added, _ := strconv.Atoi(parts[0])
+		deleted, _ := strconv.Atoi(parts[1])
+		path := parts[2]
+		if path == "" && i+2 < len(fields) {
+			path = fields[i+2]
+			i += 2
+		}
+		if path != "" {
+			files = append(files, risk.FileStat{Path: path, Added: added, Deleted: deleted})
+		}
+	}
+	return files
 }
 
 // CommitsAhead counts commits on HEAD that are not on base.

@@ -96,8 +96,9 @@ Each stage reads and updates the job file (`jobs/<repo>-<issue>.json`) and is sa
    exists; the grace period narrows that window. Score by profile paths and keywords, maintainer-authored
    follow-ups and size.
 2. **triage** (agent, read-only): re-apply the filters, clone or fetch the checkout, and ask for structured JSON
-   `{fit, reason, location, size, plan, eta}` in a throwaway detached worktree of `origin/<default>` (the checkout's
-   own working tree may be stale or on the user's branch). Not a fit: the job is discarded with the reason.
+   `{fit, reason, location, size, plan, eta, risk, riskReason}` in a throwaway detached worktree of
+   `origin/<default>` (the checkout's own working tree may be stale or on the user's branch). Not a fit: the job is
+   discarded with the reason. A fit gets its risk level (section 6.1).
 3. **claim**: right before posting, read the issue again (no new claim, no linked PR) and check
    `activeClaimsPerRepo` against jobs that hold a live claim; then post the profile's claim template. Renew every
    `renewHours` until the PR is open (`run`, `babysit` and `watch` all check); `gh assistant abandon` posts `Abandon:`.
@@ -145,6 +146,63 @@ for the same stage is kept, with its edits, until the stage runs. With `babysit`
 a plain reply to review comments is prepared as its own gate and posted by a later pass once it is approved. `off` skips claim and pauses at other stages; worktree, implement, review and done cannot
 be turned off. `--until <stage>` stops after a stage. Anything that involves another person's identity or personal
 data always goes to a human.
+
+### 6.1 Risk levels
+
+Every job is graded by what a mistake would cost if it ran unattended (`internal/risk`): to the upstream project and
+its users once the pull request is merged, to the maintainers who must decide and review, and to the user whose
+name is on the pull request and comments. Most severe first:
+
+| Level | Meaning | Examples |
+|---|---|---|
+| **P0** (high) | Any of: a mistake would be costly once merged (security, authentication, permissions, credentials; data formats and migrations; protocols and compatibility; core concurrency); it decides for the maintainers (adds, removes or changes a public API, CLI flag, configuration option or default; adds or upgrades a dependency; changes CI, release or build; changes CODEOWNERS, contribution rules or agent instructions; touches the paths the project calls its core, `risk.highPaths`; the issue leaves the approach open); it is hard to review (large, cross-module, a refactor) | `.github/workflows/*`, `go.mod`, `db/migrations/*.sql`, `internal/auth/*`, a new config option, a 600-line refactor |
+| **P1** (low) | Changes the project's behavior, but exactly the problem the issue describes and reproduces: in one place, nothing beyond what the issue asks for, proven by existing or new tests, easy for a maintainer to verify; nothing P0 applies | a bug fix with a reproduction |
+| **P2** (none) | Does not change the project's behavior: only tests, test data, documentation or comments. A mistake costs at most a rejected pull request, and a maintainer sees at a glance whether it is right | a flaky test, a typo in the docs |
+
+The agent judges what paths cannot show (an API or default change, an open approach, whether a change stays within
+the issue); the deterministic checks below can only raise its level.
+
+The level is assessed twice and only ever goes up:
+
+1. **At triage.** The triage agent grades the change it would make (`risk`, `riskReason`); when in doubt it is told
+   to pick the more severe level. Deterministic signals then raise it: an issue label naming security, a
+   vulnerability or CVE, a breaking change, a migration, data loss or privacy; a planned path (`location`) that is
+   high risk; size `L`. A planned test-only change proves nothing yet, so it never lowers the level. An answer
+   without a valid level counts as P0, and so does an issue with 30 or more labels, since the issue query reads
+   only 30.
+2. **Before submit, from the diff** (`git diff --numstat --no-renames --ignore-submodules=none
+   origin/<default>...HEAD`, so a rename is graded on both paths and a submodule pointer always counts): only tests and docs is P2, any other file is P1 (the diff cannot tell a comment from code),
+   a high-risk path or more than 400 changed lines or 15 files outside tests and docs is P0. What would be submitted
+   decides, whatever the plan said: a "test-only" plan that changed the project's code is P1. The diff is graded again after submit merges the base branch
+   and before it pushes, since a clean merge can carry the change into another path; if the risk line changed (a
+   higher level or a new reason) and submit needs a person (by `risk.confirm` or by `gates.submit`), the gate is
+   asked anew. That second grading must succeed; the one before the
+   gate keeps the current level when the diff cannot be read yet (a default branch changed but not fetched).
+
+Tests and docs are recognized by path: directories such as `test`, `tests`, `__tests__`, `testdata`, `fixtures`,
+`docs`; names such as `*_test.*`, `*.test.*`, `*.spec.*`, `test_*.py`; extensions `.md`, `.rst`, `.golden`, `.snap`.
+High-risk paths are CI and build files (`.github/`, `Makefile`, `Dockerfile`), dependency manifests and lockfiles,
+`CODEOWNERS`, contribution rules (`CONTRIBUTING.md`), agent instruction files (`AGENTS.md`, `AGENTS.override.md`,
+`CLAUDE.md`, `GEMINI.md`, `.cursorrules`),
+schema files (`.sql`, `.proto`, `.graphql`), key material, path words such as `auth`, `security`, `crypto`,
+`secret`, `credential`, `permission`, `migration`, `schema`, `billing`, `payment`, and the profile's
+`risk.highPaths` (a glob against the path or its base name, or a directory prefix ending in `/`). A test file is
+never high risk, even under `auth/` or a `risk.highPaths` directory, but a `risk.highPaths` entry outranks the
+docs rule (`docs/site/src/` can be marked core); CI, build and dependency files are never tests,
+whatever they are named (`.github/workflows/integration_test.yml` is CI), and neither are `CODEOWNERS`,
+contribution rules or agent instruction files, though they end in `.md` or sit under `docs/`.
+
+**Checkpoints.** A level can require a person at two checkpoints: `start`, before the job first speaks for the user
+or writes code (the claim when one is posted; otherwise the worktree, unless this job's claim was actually posted),
+and `submit`, before the push and the PR.
+`risk.confirm` maps levels to checkpoints; the default is `{"P0": ["start", "submit"], "P1": ["submit"], "P2": []}`,
+and a level left out keeps its default. A checkpoint only tightens a gate (auto becomes confirm; confirm and off are
+left alone), so `gates` stay the floor and risk cannot loosen them. A job without an assessment (triaged before risk
+levels existed) counts as P0 until its diff is assessed. The gate shows the level and its reasons above what it
+approves. That line is part of the gate's token and follows the job: when the level or its reasons change, the line
+is updated, an approval of the old one releases nothing, and text a person edited is kept. The board, job detail and `status` show the level.
+
+Not covered yet: babysit fixes are reviewed before they are pushed but not re-graded.
 
 ## 7. Data and state
 

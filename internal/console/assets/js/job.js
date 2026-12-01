@@ -2,7 +2,7 @@
 // the pinned agents beside them.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
-import { ago, clock, stamp, bytes, statusChip, needsLabel, track, prMeta, timeEl, isTime, reasonText, receiptText, stageName, reviewWord, actionWord, outcomeWord } from './fmt.js';
+import { ago, clock, stamp, bytes, statusChip, needsLabel, track, prMeta, timeEl, isTime, reasonText, receiptText, stageName, reviewWord, actionWord, outcomeWord, riskWord, riskChip } from './fmt.js';
 import { short as tokens, total, stacked } from './usage.js';
 import { t } from './i18n.js';
 
@@ -140,6 +140,10 @@ function side(d) {
     h('td', null, h('span', { class: 'mono' }, `${e.provider}:${e.model}`), e.effort ? h('span', { class: 'faint' }, ` @${e.effort}`) : null)))));
   const parts = [panel(t('job.pinned'), t('job.pinnedMeta'), roles,
     d.implementer ? h('div', { class: 'body small muted' }, t('job.lastChangeBy'), ' ', h('span', { class: 'mono' }, `${d.implementer.provider}:${d.implementer.model}`)) : null)];
+  if (d.risk) {
+    parts.push(panel(t('job.risk'), riskWord(d.risk), h('div', { class: 'body' },
+      d.riskReasons && d.riskReasons.length ? h('ul', { class: 'reasons small' }, d.riskReasons.map((r) => h('li', null, r))) : null)));
+  }
   if (d.triage) {
     const tr = d.triage;
     parts.push(panel(t('stage.triage'), tr.fit ? t('job.fit') : t('job.notFit'), h('div', { class: 'body' }, h('dl', { class: 'kv' },
@@ -205,7 +209,7 @@ function headerPanel(d) {
   return h('section', { class: 'panel job-header' },
     h('div', { class: 'titlebar' },
       h('div', null,
-        h('div', { class: 'eyebrow' }, h('span', { class: 'mono' }, `${d.upstream}#${d.issue}`), statusChip(d), h('span', null, t('job.stage', { stage: stageName(d.stage) })), h('span', null, t('job.updated'), ' ', timeEl(d.updatedAt)), prMeta(d)),
+        h('div', { class: 'eyebrow' }, h('span', { class: 'mono' }, `${d.upstream}#${d.issue}`), statusChip(d), riskChip(d.risk), h('span', null, t('job.stage', { stage: stageName(d.stage) })), h('span', null, t('job.updated'), ' ', timeEl(d.updatedAt)), prMeta(d)),
         h('h2', null, d.title || d.id)),
       h('div', { class: 'row' }, actions)),
     track(d, true),

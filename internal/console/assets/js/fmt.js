@@ -246,3 +246,14 @@ export function actionWord(a) {
   const words = { resume: t('action.resume'), approve: t('action.approve'), abandon: t('action.abandon') };
   return words[a] || a;
 }
+
+// riskWord names a risk level (P0 high, P1 low, P2 none).
+export function riskWord(level) {
+  return { P0: t('risk.P0'), P1: t('risk.P1'), P2: t('risk.P2') }[level] || level || '';
+}
+
+// riskChip is a job's risk level as a small chip; nothing before triage.
+export function riskChip(level) {
+  if (!level) return null;
+  return h('span', { class: `chip risk-${level}`, title: riskWord(level) }, level);
+}

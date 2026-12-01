@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
+	"github.com/yintamaa/gh-assistant/internal/config"
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/prompts"
+	"github.com/yintamaa/gh-assistant/internal/risk"
 	"github.com/yintamaa/gh-assistant/internal/scan"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
@@ -227,8 +229,88 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 		return discard("triage: %s", t.Reason)
 	}
 	job.Note(e.now(), "triage", "fit (%s): %s", t.Size, t.Reason)
+	a := triageRisk(t)
+	a = risk.Plan(a, is.Labels, t.Location, t.Size, jc.prof.RiskRules())
+	if len(is.Labels) >= ghx.MaxIssueLabels {
+		// The issue query reads a page of labels: a security or breaking label
+		// may be among the rest.
+		a.Raise(risk.High, fmt.Sprintf("issue has %d or more labels and not all were read", ghx.MaxIssueLabels))
+	}
+	job.Risk = &state.Risk{Level: string(a.Level), Reasons: a.Reasons}
+	job.Note(e.now(), "triage", "%s: %s", risk.Label(a.Level), strings.Join(a.Reasons, "; "))
 	job.Stage = "claim"
 	return nil
+}
+
+// triageRisk is the triage agent's own grading; an answer without a valid
+// level counts as P0.
+func triageRisk(t state.Triage) risk.Assessment {
+	level := risk.Level(t.Risk)
+	if !risk.Valid(level) {
+		return risk.Assessment{Level: risk.High, Reasons: []string{"triage agent gave no valid risk level"}}
+	}
+	why := strings.TrimSpace(t.RiskReason)
+	if why == "" {
+		why = "no reason given"
+	}
+	return risk.Assessment{Level: level, Reasons: []string{"triage agent: " + why}}
+}
+
+// assessDiff raises the job's risk from the diff the branch would submit.
+// The level only goes up: a branch that turned out smaller than planned
+// keeps the level triage gave it. Before the submit gate the base may not
+// be fetched yet (the profile's default branch changed meanwhile), so a
+// diff that cannot be read keeps the current level there (strict false);
+// submit grades the merged branch strictly before it pushes.
+func (e *Engine) assessDiff(ctx context.Context, jc *jobCtx, strict bool) error {
+	job := jc.job
+	if err := e.requireWorktree(ctx, jc); err != nil {
+		return err
+	}
+	head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+	if err != nil {
+		return err
+	}
+	// Graded every time, not cached by HEAD: the profile's rules and the
+	// base may have changed while the job waited.
+	files, err := jc.gh.DiffStat(ctx, job.Worktree, "origin/"+jc.prof.DefaultBranch)
+	if err != nil {
+		if !strict {
+			return nil
+		}
+		return err
+	}
+	d := risk.Diff(files, jc.prof.RiskRules())
+	prev := risk.Level("")
+	if job.Risk == nil {
+		job.Risk = &state.Risk{}
+	} else {
+		prev = risk.Level(job.Risk.Level)
+	}
+	level := risk.Max(prev, d.Level)
+	if level != prev || d.Level == level {
+		job.Risk.Reasons = appendNew(job.Risk.Reasons, d.Reasons...)
+	}
+	job.Risk.Level, job.Risk.DiffSHA = string(level), head
+	if level != prev {
+		job.Note(e.now(), "submit", "%s from the diff: %s", risk.Label(level), strings.Join(d.Reasons, "; "))
+	}
+	return nil
+}
+
+// appendNew appends the items not already in list.
+func appendNew(list []string, items ...string) []string {
+	have := map[string]bool{}
+	for _, s := range list {
+		have[s] = true
+	}
+	for _, s := range items {
+		if !have[s] {
+			list = append(list, s)
+			have[s] = true
+		}
+	}
+	return list
 }
 
 func (e *Engine) claimText(jc *jobCtx) (string, error) {
@@ -870,6 +952,18 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 		}
 		// A clean merge of the base branch does not change what was reviewed.
 		job.ReviewedSHA, job.VerifiedSHA = merged, merged
+		// But it can change what is submitted (a file renamed upstream into a
+		// high-risk path): grade the merged branch before it leaves.
+		if err := e.assessDiff(ctx, jc, true); err != nil {
+			return err
+		}
+		// Asked again when the level rose and submit needs a person at all: by
+		// the risk checkpoint or by the user's own submit gate.
+		if level := jobRisk(job); gateRisk(job, "submit") != jc.riskLineAtGate &&
+			(e.Cfg.RiskConfirm(level, config.CheckpointSubmit) || e.Cfg.GateFor("submit") == config.GateConfirm) {
+			job.Note(e.now(), "submit", "%s after merging %s; asking again before pushing", risk.Label(level), prof.DefaultBranch)
+			return errRiskRose
+		}
 	}
 	if err := e.ensureForkRemote(ctx, jc); err != nil {
 		return err

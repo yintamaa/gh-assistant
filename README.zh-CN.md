@@ -76,7 +76,7 @@ gh assistant serve --open                        # 在本地 Web 控制台里查
 
 | 阶段 | 做什么 | 默认闸门 |
 |---|---|---|
-| triage | 重新检查扫描过滤条件，克隆或拉取 checkout，让 triage agent 在 `origin/<默认分支>` 的临时快照里给出 `fit`、`reason`、`location`、`size`、`plan`、`eta`；不合适就带着原因丢弃。 | auto |
+| triage | 重新检查扫描过滤条件，克隆或拉取 checkout，让 triage agent 在 `origin/<默认分支>` 的临时快照里给出 `fit`、`reason`、`location`、`size`、`plan`、`eta` 和风险等级；不合适就带着原因丢弃。 | auto |
 | claim | 发之前再查一次是否已有他人认领或关联 PR，遵守 `activeClaimsPerRepo`；按 profile 模板发认领评论，PR 开出前每 `renewHours` 续期。 | **confirm** |
 | worktree | 从上游默认分支建 `<checkout>-<issue>`，分支 `fix/<issue>-<slug>`（checkout 的 `origin` 必须是上游）。流水线的每个提交都以 `-c user.name/user.email` 带上你的身份，不写任何 git 配置。 | auto |
 | implement | implement agent 先写会失败的测试再修复；运行 profile 的验证命令；提交改动。 | auto |
@@ -168,6 +168,13 @@ gh assistant serve --open
 - **身份**在运行时推出：登录名来自 `gh api user`，姓名和邮箱来自 `git config`，邮箱缺省时用 `<id>+<login>@users.noreply.github.com`。可以用 `"identity": {"github": "your-github-login", "name": "...", "email": "..."}` 覆盖。
 - **工作目录。** checkout 默认放在 `<workdir>/<owner>/<repo>`，每个 issue 的 worktree 为 `<workdir>/<owner>/<repo>-<issue>`；profile 的 `checkout` 可以覆盖。
 - **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑或在控制台里批准。确认闸门会先准备好它要批准的原文（认领评论、PR 标题和描述），阶段发出的就是这段文本。`babysit` 设为 `confirm` 时，每轮先询问，对评审意见的普通回复也要等批准后才发。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
+- **风险等级。** 每个 Job 在 triage 时定级为 P0（高危）、P1（低危）或 P2（无风险），submit 前再按 diff 判定一次，等级只升不降。等级衡量的是无人值守时出错的代价：P2 不改变项目行为（测试、文档）；P1 只在 issue 要求的那一处改变行为，并有测试证明；P0 合入后出错代价大（安全、数据、协议），或替维护者做决定（公开 API、配置项、默认值、依赖、CI、构建、profile 的 `risk.highPaths`、方案未定），或难以评审（改动大、跨模块）。`risk.confirm` 指定各等级在哪里需要你确认：`start`（认领之前；不发认领评论时为建 worktree 之前）和 `submit`。默认值：
+
+  ```json
+  "risk": { "confirm": { "P0": ["start", "submit"], "P1": ["submit"], "P2": [] } }
+  ```
+
+  风险检查点只会把 `auto` 闸门变成 `confirm`，不会放宽 `gates`。想让低危改动自动跑完，设 `"P1": []`。仓库的核心路径写在它的 profile 里：`"risk": { "highPaths": ["server/internal/assistant/", "schema/*"] }`。详见[设计文档第 6.1 节](docs/design.zh-CN.md#61-风险等级)。
 - **Profile。** 没有内置仓库。profile 从安全默认值开始（不发认领评论、合并默认分支、绝不强推、英文、Conventional Commits），再由 `bind` 细化。写出的字段替换默认值，嵌套对象按字段合并，数组整体替换，未知字段报错。[`examples/profiles/`](examples/profiles) 里有两个公开仓库的手写 profile。
 - **扫描过滤**写在 profile 的 `scan` 对象里，与打分用的 `paths`、`keywords` 并列：
 

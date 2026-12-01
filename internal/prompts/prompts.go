@@ -89,6 +89,11 @@ Decide whether this issue is a good fit for one focused pull request:
 - Locate the code to change and estimate the size: S (under ~50 lines), M (~50-300), L (larger or cross-cutting).
 - Not a fit: already fixed, needs a design decision or maintainer discussion first, unclear or not reproducible from the description, too large, or needs access you do not have.
 - plan: two or three sentences a maintainer can read in a claim comment. eta: a short estimate such as "1-2 days".
+- risk: what a mistake would cost if this ran unattended: to the project and its users once merged, to the maintainers who must decide and review, and to the contributor whose name is on the pull request. Judge from the code you would change; when in doubt pick the more severe level.
+  - P2: does not change the project's behavior: only tests, test data, documentation or comments. A mistake costs at most a rejected pull request, and a reviewer sees at a glance whether it is right.
+  - P1: changes the project's behavior, but exactly the problem the issue describes and reproduces: in one place, nothing beyond what the issue asks for, proven by existing or new tests, easy for a maintainer to verify; and nothing below applies.
+  - P0: any of these. A mistake would be costly once merged: security, authentication, permissions or credentials; data formats or migrations; protocols or compatibility; concurrency at the core. It decides for the maintainers: adds, removes or changes a public API, CLI flag, configuration option or default; adds or upgrades a dependency; changes CI, release or build; changes CODEOWNERS, contribution rules or agent instructions; touches what the project calls its core; or the issue leaves the approach open. It is hard to review: large, cross-module, or a refactor.
+  riskReason: one sentence naming what decided the level.
 
 Answer with JSON only, matching the schema.`
 }
@@ -249,8 +254,8 @@ func schema(props string, required ...string) []byte {
 // Output schemas. Codex requires every property to be required and
 // additionalProperties false.
 var (
-	TriageSchema = schema(`"fit":{"type":"boolean"},"reason":{"type":"string"},"location":{"type":"array","items":{"type":"string"}},"size":{"type":"string","enum":["S","M","L"]},"plan":{"type":"string"},"eta":{"type":"string"}`,
-		"fit", "reason", "location", "size", "plan", "eta")
+	TriageSchema = schema(`"fit":{"type":"boolean"},"reason":{"type":"string"},"location":{"type":"array","items":{"type":"string"}},"size":{"type":"string","enum":["S","M","L"]},"plan":{"type":"string"},"eta":{"type":"string"},"risk":{"type":"string","enum":["P0","P1","P2"]},"riskReason":{"type":"string"}`,
+		"fit", "reason", "location", "size", "plan", "eta", "risk", "riskReason")
 	ImplementSchema = schema(`"summary":{"type":"string"},"commitMessage":{"type":"string"},"prTitle":{"type":"string"},"failingTest":{"type":"string"},"testFailedBeforeFix":{"type":"boolean"},"notes":{"type":"string"}`,
 		"summary", "commitMessage", "prTitle", "failingTest", "testFailedBeforeFix", "notes")
 	ReviewSchema = schema(`"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"title":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer"},"detail":{"type":"string"}},"required":["severity","title","file","line","detail"]}}`,

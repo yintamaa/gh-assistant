@@ -26,6 +26,9 @@ type Gate struct {
 	Title   string `json:"title,omitempty"`
 	Body    string `json:"body,omitempty"`
 	Summary string `json:"summary"`
+	// Risk is the job's risk level and its reasons when the gate was
+	// prepared, shown before the summary.
+	Risk string `json:"risk,omitempty"`
 	// Context records what the text was prepared against (repository,
 	// default branch, fork remote); a gate whose context changed is
 	// prepared again, so an old approval cannot release a different write.
@@ -58,7 +61,7 @@ func (g Gate) Token() string {
 	if g.Locked {
 		locked = "locked"
 	}
-	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Context, g.Intent, strings.Join(g.Keys, ","), locked, g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
+	for _, s := range []string{g.Stage, g.Kind, g.Target, g.Title, g.Body, g.Summary, g.Risk, g.Context, g.Intent, strings.Join(g.Keys, ","), locked, g.PreparedAt.UTC().Format(time.RFC3339Nano)} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
@@ -69,6 +72,9 @@ func (g Gate) Token() string {
 // write, the text that will be written.
 func (g Gate) Describe() string {
 	var b strings.Builder
+	if g.Risk != "" {
+		b.WriteString("Risk: " + g.Risk + "\n")
+	}
 	b.WriteString(g.Summary)
 	if g.Title != "" {
 		b.WriteString("\n\nTitle: " + g.Title)

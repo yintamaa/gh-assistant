@@ -61,6 +61,10 @@ type Issue struct {
 	LinkedPRs     []PRRef `json:"linkedPRs"`
 }
 
+// MaxIssueLabels is how many labels the issue queries read (labels(first:30)
+// in issueFields); an issue with that many may have more.
+const MaxIssueLabels = 30
+
 const issueFields = `number title url body createdAt updatedAt authorAssociation
 author{login}
 assignees(first:10){nodes{login}}

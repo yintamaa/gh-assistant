@@ -166,6 +166,7 @@ type gateView struct {
 	Title      string    `json:"title,omitempty"`
 	Body       string    `json:"body,omitempty"`
 	Summary    string    `json:"summary"`
+	Risk       string    `json:"risk,omitempty"`
 	Token      string    `json:"token"`
 	Editable   bool      `json:"editable"`
 	Edited     bool      `json:"edited,omitempty"`
@@ -191,6 +192,7 @@ type jobView struct {
 	PRURL     string           `json:"prURL,omitempty"`
 	PRSummary *state.PRSummary `json:"prSummary,omitempty"`
 	Rounds    int              `json:"reviewRounds,omitempty"`
+	Risk      string           `json:"risk,omitempty"` // P0, P1 or P2 once assessed
 	CreatedAt time.Time        `json:"createdAt"`
 	UpdatedAt time.Time        `json:"updatedAt"`
 	Console   *runView         `json:"console,omitempty"`
@@ -220,12 +222,22 @@ func githubURL(u string) string {
 	return ""
 }
 
+func riskReasons(j *state.Job) []string {
+	if j.Risk == nil {
+		return nil
+	}
+	return j.Risk.Reasons
+}
+
 func (s *Server) view(j *state.Job) jobView {
 	v := jobView{ID: j.ID, Repo: j.Repo, Upstream: j.Upstream, Issue: j.Issue, Title: j.Title, Stage: j.Stage, Column: column(j),
 		Status: j.Status, Reason: j.Reason, Outcome: j.Outcome, PR: j.PR, PRURL: githubURL(j.PRURL), Rounds: j.Rounds,
 		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt, Console: s.runs.get(j.ID)}
 	if v.Status == "" {
 		v.Status = "planned"
+	}
+	if j.Risk != nil {
+		v.Risk = j.Risk.Level
 	}
 	if profiles.ValidUpstream(j.Upstream) && j.Issue > 0 {
 		v.IssueURL = fmt.Sprintf("https://github.com/%s/issues/%d", j.Upstream, j.Issue)
@@ -240,7 +252,7 @@ func (s *Server) view(j *state.Job) jobView {
 	}
 	if g := pipeline.PendingGate(j); g != nil {
 		v.NeedsYou = "gate"
-		v.Gate = &gateView{Stage: g.Stage, Kind: g.Kind, Target: g.Target, Title: g.Title, Body: g.Body, Summary: g.Summary,
+		v.Gate = &gateView{Stage: g.Stage, Kind: g.Kind, Target: g.Target, Title: g.Title, Body: g.Body, Summary: g.Summary, Risk: g.Risk,
 			Token: g.Token(), Editable: g.Editable(), Edited: g.Edited, PreparedAt: g.PreparedAt}
 	} else if j.Status == state.StatusWaiting && strings.HasPrefix(j.Reason, "waiting for confirmation of ") {
 		// Waiting at a gate whose text was never prepared (a job file from
@@ -388,6 +400,7 @@ type jobDetailView struct {
 	Executions  []execView        `json:"executions"`
 	Implementer *execView         `json:"implementer,omitempty"`
 	Triage      *state.Triage     `json:"triage,omitempty"`
+	RiskReasons []string          `json:"riskReasons,omitempty"`
 	RoundLimit  int               `json:"reviewRoundLimit,omitempty"`
 	Findings    []state.Finding   `json:"findings"`
 	Ledger      []intentView      `json:"ledger"`
@@ -495,7 +508,7 @@ func (s *Server) jobDetail(w http.ResponseWriter, id string) error {
 		return err
 	}
 	d := jobDetailView{jobView: s.view(&j), Branch: j.Branch, Worktree: s.short(j.Worktree), HeadSHA: j.HeadSHA, ReviewedSHA: j.ReviewedSHA,
-		Timeline: timeline(&j), Triage: j.Triage, Findings: j.Findings, Claim: j.Claim, ClaimText: j.ClaimText, PRTitle: j.PRTitle,
+		Timeline: timeline(&j), Triage: j.Triage, RiskReasons: riskReasons(&j), Findings: j.Findings, Claim: j.Claim, ClaimText: j.ClaimText, PRTitle: j.PRTitle,
 		Summary: j.Summary, Ledger: []intentView{}, Attempts: []attemptView{}, Logs: s.logs(id), Executions: []execView{}}
 	if d.Findings == nil {
 		d.Findings = []state.Finding{}

@@ -20,6 +20,7 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/prompts"
+	"github.com/yintamaa/gh-assistant/internal/risk"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
@@ -126,7 +127,15 @@ type jobCtx struct {
 	checkout string
 	// issue caches the issue title and body for prompts (third-party text).
 	issue *prompts.Issue
+	// riskLineAtGate is the job's risk line (level and reasons) when the
+	// running stage passed its gate; a stage that finds it changed asks again
+	// (errRiskRose).
+	riskLineAtGate string
 }
+
+// errRiskRose: the stage found the job riskier than when it passed its gate,
+// at a level that needs a person; the gate is asked again.
+var errRiskRose = errors.New("risk rose since the gate")
 
 func (e *Engine) policy(prof profiles.Profile, writes bool) ghx.Policy {
 	return ghx.Policy{
@@ -224,6 +233,18 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		if stage == "claim" && jc.prof.Claim.Mode == profiles.ClaimNone {
 			gate = config.GateAuto // nothing will be posted
 		}
+		if stage == "submit" && gate != config.GateOff {
+			// What would be submitted decides the risk, whatever the plan said.
+			if err := e.assessDiff(ctx, jc, false); err != nil {
+				return e.settle(job, stage, err)
+			}
+		}
+		if gate == config.GateAuto {
+			// A risk checkpoint only tightens: auto becomes confirm.
+			if cp := e.riskCheckpoint(jc, stage); cp != "" && e.Cfg.RiskConfirm(jobRisk(job), cp) {
+				gate = config.GateConfirm
+			}
+		}
 		if e.approving != "" {
 			// An approval only ever releases the gate it names. If the job
 			// moved on, or the gate is no longer confirm (the config changed
@@ -265,7 +286,16 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 			}
 		}
 		e.printf("%s: %s", job.ID, stage)
+		jc.riskLineAtGate = gateRisk(job, stage)
 		err := e.runStage(ctx, jc, stage)
+		if errors.Is(err, errRiskRose) {
+			// The merged branch is riskier than what the gate showed: go round
+			// again, so the gate is prepared for the new level and asked anew.
+			if err := e.save(job); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return e.settle(job, stage, err)
 		}
@@ -375,6 +405,44 @@ func (e *Engine) requireWorktree(ctx context.Context, jc *jobCtx) error {
 	return nil
 }
 
+// riskCheckpoint names the risk checkpoint a stage is, or "". Start is the
+// first stage that speaks for the user or writes code: the claim when one
+// is posted, otherwise the worktree.
+func (e *Engine) riskCheckpoint(jc *jobCtx, stage string) string {
+	switch {
+	case stage == "claim":
+		// The claim is the start when one will be posted now.
+		if jc.prof.Claim.Mode != profiles.ClaimNone && e.Cfg.GateFor("claim") != config.GateOff {
+			return config.CheckpointStart
+		}
+	case stage == "worktree":
+		// Otherwise the worktree is: decided by what this job did, not by the
+		// config now, which may have changed since the claim stage passed.
+		if in := jc.job.Intent("claim"); in == nil || in.State != state.IntentDone {
+			return config.CheckpointStart
+		}
+	case stage == "submit":
+		return config.CheckpointSubmit
+	}
+	return ""
+}
+
+// gateRisk is the risk line a gate shows: the level and its reasons.
+func gateRisk(job *state.Job, stage string) string {
+	if job.Risk == nil || stage == "babysit" {
+		return ""
+	}
+	return fmt.Sprintf("%s (%s)", risk.Label(jobRisk(job)), strings.Join(job.Risk.Reasons, "; "))
+}
+
+// jobRisk is the job's assessed level; "" (not assessed) counts as P0.
+func jobRisk(job *state.Job) risk.Level {
+	if job.Risk == nil {
+		return ""
+	}
+	return risk.Level(job.Risk.Level)
+}
+
 // confirmPrefix starts the reason of a job waiting at a confirm gate.
 const confirmPrefix = "waiting for confirmation of "
 
@@ -409,6 +477,10 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 	context := strings.Join([]string{job.Upstream, job.Branch, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.ForkURL(e.Identity.Login),
 		jc.prof.Update, fmt.Sprint(jc.prof.ForcePush)}, "|")
 	if g := job.Gate; g != nil && g.Stage == stage && (g.Context == context || g.Kind == state.GatePRComment) {
+		// The risk shown moves with the job (level or reasons): updating it
+		// changes the token, so an approval of the old text cannot release
+		// it, while edits to the text are kept.
+		g.Risk = gateRisk(job, stage)
 		e.lockUnknownWrite(job, g)
 		return nil
 	}
@@ -448,9 +520,12 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 			}
 			g.Summary += " with this title and description:"
 		}
+	case "worktree":
+		g.Summary = fmt.Sprintf("start work on %s#%d: create the worktree on %s and implement the fix", job.Upstream, job.Issue, job.Branch)
 	case "babysit":
 		g.Summary = "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push fixes; a plain reply is shown for approval first)"
 	}
+	g.Risk = gateRisk(job, stage)
 	e.lockUnknownWrite(job, g)
 	job.Gate = g
 	return nil

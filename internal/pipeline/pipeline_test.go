@@ -71,6 +71,7 @@ func newEnv(t *testing.T, extraConfig string) *env {
 	  "workdir": "` + e.work + `",
 	  "limits": {"activeClaimsPerRepo": 2, "reviewRounds": 2},
 	  "gates": {"claim": "auto", "submit": "auto"},
+	  "risk": {"confirm": {"P0": [], "P1": [], "P2": []}},
 	  "profiles": {"demo": {"upstream": "example/demo", "fork": "` + e.fork + `", "defaultBranch": "main",
 	    "claim": {"mode": "comment", "template": "Claim: {{.Summary}}\nPlan: {{.Plan}}", "renewHours": 20, "staleTakeoverHours": 24},
 	    "verify": ["test -f fix.txt"]}}` + extraConfig + `}`

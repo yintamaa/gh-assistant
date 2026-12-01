@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"text/template"
+
+	"github.com/yintamaa/gh-assistant/internal/risk"
 )
 
 // Claim modes.
@@ -85,6 +87,25 @@ type Profile struct {
 	// Maintainers adds logins treated as maintainers on top of GitHub's
 	// OWNER/MEMBER/COLLABORATOR author association.
 	Maintainers []string `json:"maintainers,omitempty"`
+	// Risk holds the repository's own risk rules on top of the built-in
+	// ones (internal/risk).
+	Risk *Risk `json:"risk,omitempty"`
+}
+
+// Risk is a repository's risk rules.
+type Risk struct {
+	// HighPaths make a change P0 (high risk): a glob matched against the
+	// whole path or its base name, or a directory prefix ending in "/", e.g.
+	// the paths a project calls its core.
+	HighPaths []string `json:"highPaths,omitempty"`
+}
+
+// RiskRules returns the profile's rules for internal/risk.
+func (p Profile) RiskRules() risk.Rules {
+	if p.Risk == nil {
+		return risk.Rules{}
+	}
+	return risk.Rules{HighPaths: p.Risk.HighPaths}
 }
 
 // DefaultClaimTemplate is used when a repository asks for a claim comment
@@ -204,6 +225,9 @@ func (p Profile) Validate() error {
 	}
 	if p.Claim.RenewHours > 0 && p.Claim.StaleTakeoverHours > 0 && p.Claim.RenewHours >= p.Claim.StaleTakeoverHours {
 		errs = append(errs, "claim.renewHours must be below staleTakeoverHours, or the claim can go stale before renewal")
+	}
+	if err := p.RiskRules().Validate(); err != nil {
+		errs = append(errs, err.Error())
 	}
 	if p.Scan.MaxAgeHours < 0 || p.Scan.BatchSize < 0 || p.Scan.BatchMinutes < 0 {
 		errs = append(errs, "scan.maxAgeHours, scan.batchSize and scan.batchMinutes must not be negative")

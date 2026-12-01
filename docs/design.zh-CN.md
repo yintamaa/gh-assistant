@@ -63,7 +63,7 @@ Assistant for GitHub（`gh-assistant`）是一个你可以把仓库绑定给它�
 每个阶段都读写 Job 文件（`jobs/<repo>-<issue>.json`），可以安全地重跑。
 
 1. **scan**：用 `gh` 轮询候选。硬过滤：任何提到认领或接手的评论（"claim"、"claims"、"claimed"、"claiming"、"take over"、"I'll take this"、"I will take/pick up/work on this"、"picking this up"、"认领"、"接手"；同一人之后发 `Abandon:` 视为释放）、同仓库关联的 open 或已合并 PR（关闭引用、交叉引用或 connected 事件）、assignee、RFC/设计讨论、跟踪类 issue（标题以 `Tracking:` 开头或带 `tracking` 标签；单个条目需先另开 issue）、等待报告者回复；`watch` 里还会跳过创建不到宽限期（默认 60 秒）的 issue，好让创建后马上发出的认领或 PR 关联先被看到。认领判断故意从宽：误判为"已认领"只是跳过一个 issue，漏判则会重复别人的工作。profile 过滤（`scan.*`）：`skipScopes` 排除 `type(scope): ...` 标题中任一 scope 片段（按 `,` 和 `/` 拆分）在列表里的 issue；`batchSize`/`batchMinutes`（默认 15 分钟内 3 个）排除同一作者批量开出的 issue，按相邻两个 issue 的间隔串联，只在一次扫描读到的 issue 之间比较，因为批量开出的 issue 通常是计划内的工作；`maxAgeHours`（默认 6）让 `watch` 不把更早创建的 issue 当作新 issue 报告。列表按创建时间排序，较新的 issue 被关闭后，更早的 issue 会未经查看就滑进窗口；`scan` 仍会列出并标记为旧 issue，`run` 也仍然接受。创建时间和批量是列表级规则，只由 `scan` 和 `watch` 应用；其余过滤针对单个 issue，triage 和 claim 阶段会重新应用。一个批次的前几个 issue 可能在其余 issue 出现之前就被报告，宽限期可以缩小这个窗口。按 profile 的路径与关键词、维护者开的 follow-up、规模打分。
-2. **triage**（agent，只读）：重新应用过滤条件，克隆或拉取 checkout，在 `origin/<默认分支>` 的临时 detached worktree 中要求输出结构化 JSON `{fit, reason, location, size, plan, eta}`（checkout 本身的工作区可能过时或停在用户自己的分支）；不合适就带着原因丢弃 Job。
+2. **triage**（agent，只读）：重新应用过滤条件，克隆或拉取 checkout，在 `origin/<默认分支>` 的临时 detached worktree 中要求输出结构化 JSON `{fit, reason, location, size, plan, eta, risk, riskReason}`（checkout 本身的工作区可能过时或停在用户自己的分支）；不合适就带着原因丢弃 Job，合适的 Job 会得到风险等级（第 6.1 节）。
 3. **claim**：发之前再读一次 issue（没有新认领、没有关联 PR），并按持有有效认领的 Job 检查 `activeClaimsPerRepo`；然后按 profile 模板发认领评论。PR 开出前每 `renewHours` 续期（`run`、`babysit`、`watch` 都会检查）；`gh assistant abandon` 发 `Abandon:`。
 4. **worktree**：从 `origin/<默认分支>` 建 `<checkout>-<issue>`，分支 `fix/<issue>-<slug>`（checkout 的 `origin` 必须是上游）。提交身份取配置，或由 `git config` / `gh api user` 推出，以 `-c user.name=… -c user.email=…` 附在流水线的每次 commit、merge、rebase 上；不写 git 配置，因为 linked worktree 与用户的 checkout 共用配置。已存在的目录只有确认是该 checkout 的 worktree、在 Job 的分支上且没有未提交改动时才会接手，之后每个阶段恢复时都会再核对一次。
 5. **implement**（agent，写入限于 worktree）：先写会失败的测试再修复；随后流水线运行 profile 的验证命令（只来自用户配置），并用 agent 给的提交信息提交。验证失败会带着日志交回 agent 一次，仍失败则 Job 停下。
@@ -79,6 +79,29 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 每个阶段可配 `auto`、`confirm` 或 `off`（配置里的 `gates`）。默认 claim 和 submit 为 `confirm`，其余为 `auto`，直到用户自己改成 `auto`。`confirm` 在终端里会询问；没有终端时 Job 停下，等用户用 `--yes` 重跑，或在 Web 控制台（第 9 节）里批准。`off` 会跳过 claim，对其他阶段则暂停；worktree、implement、review、done 不能关闭。`--until <stage>` 在指定阶段后停下。涉及他人身份或个人信息的动作永远交给人。
 
 确认闸门在询问任何人之前就准备好，并存进 Job（`gate`）：渲染好的认领评论、PR 标题和描述（由 reply agent 在闸门之前而不是之后写好），或对该阶段的说明。阶段随后写出的正是这段文本（无论是否修改过），所以批准的就是要发出的内容。同一阶段之前准备好的闸门（连同修改）会保留，直到该阶段运行。`babysit` 设为 `confirm` 时，每轮先询问；对评审意见的普通回复会作为单独的闸门准备好，批准后由下一轮发出。
+
+### 6.1 风险等级
+
+每个 Job 都按“无人值守时出错的代价”定级（`internal/risk`）：PR 合入后对上游项目及其用户的影响，对需要拍板和评审的维护者的影响，以及对 PR 和评论署名者（用户本人）的影响。从高到低：
+
+| 等级 | 含义 | 例子 |
+|---|---|---|
+| **P0**（高危） | 满足任一：合入后出错代价大（安全、鉴权、权限、凭据；数据格式和迁移；协议和兼容性；核心并发）；替维护者做决定（增删改公开 API、CLI 参数、配置项或默认值；新增或升级依赖；改 CI、发布或构建；改 CODEOWNERS、贡献规则或 agent 指令；碰项目标为核心的路径，即 `risk.highPaths`；issue 里方案未定）；维护者难以评审（改动大、跨模块、重构） | `.github/workflows/*`、`go.mod`、`db/migrations/*.sql`、`internal/auth/*`、新增配置项、600 行的重构 |
+| **P1**（低危） | 改变项目行为，但改的正是 issue 描述清楚、可复现的那个问题：改动集中在一处，行为变化不超出 issue 的要求，有现有或新增测试证明，维护者容易验证；不涉及任何 P0 情形 | 有复现的 bug 修复 |
+| **P2**（无风险） | 不改变项目对外行为：只改测试、测试数据、文档或注释。做错最多是 PR 被拒，维护者一眼能看出对错 | 修 flaky 测试、改文档错别字 |
+
+路径看不出来的部分（是否改了 API 或默认值、方案是否已定、改动是否超出 issue）由 agent 判断；下面的确定性检查只能上调它给出的等级。
+
+等级判定两次，只升不降：
+
+1. **triage 时。** triage agent 按它要做的改动定级（`risk`、`riskReason`），拿不准时要求选更高的等级。之后由确定性信号上调：issue 标签涉及安全、漏洞或 CVE、破坏性变更、迁移、数据丢失或隐私；计划修改的路径（`location`）属于高危；规模为 `L`。计划只改测试还不能证明什么，所以不会让等级下降。agent 没有给出有效等级时按 P0 处理；issue 有 30 个或更多标签时也按 P0 处理，因为 issue 查询只读取 30 个。
+2. **submit 前按 diff 判定**（`git diff --numstat --no-renames --ignore-submodules=none origin/<默认分支>...HEAD`，重命名的新旧两个路径都参与判定，子模块指针变更始终计入）：只改测试和文档为 P2，改了其他文件为 P1（diff 分不清注释和代码），碰到高危路径、或测试与文档以外改动超过 400 行或 15 个文件为 P0。以实际要提交的内容为准，不看计划：计划“只改测试”却改了项目代码，就是 P1。submit 合并默认分支之后、推送之前会再判定一次，因为无冲突的合并也可能把改动带到别的路径；风险说明若有变化（等级升高或出现新理由）、且 submit 需要人工确认（来自 `risk.confirm` 或 `gates.submit`），会再次询问。这第二次判定必须成功；闸门前的那次判定在 diff 还读不到时（默认分支改了但还没拉取）保留当前等级。
+
+测试和文档按路径识别：`test`、`tests`、`__tests__`、`testdata`、`fixtures`、`docs` 等目录；`*_test.*`、`*.test.*`、`*.spec.*`、`test_*.py` 等文件名；`.md`、`.rst`、`.golden`、`.snap` 等扩展名。高危路径包括 CI 和构建文件（`.github/`、`Makefile`、`Dockerfile`）、依赖清单和锁文件、`CODEOWNERS`、贡献规则（`CONTRIBUTING.md`）、agent 指令文件（`AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`GEMINI.md`、`.cursorrules`）、schema 文件（`.sql`、`.proto`、`.graphql`）、密钥材料，路径中含 `auth`、`security`、`crypto`、`secret`、`credential`、`permission`、`migration`、`schema`、`billing`、`payment` 等词，以及 profile 的 `risk.highPaths`（对完整路径或文件名做 glob 匹配，或以 `/` 结尾的目录前缀）。测试文件永远不算高危，即使位于 `auth/` 或 `risk.highPaths` 列出的目录下；但 `risk.highPaths` 优先于文档规则（`docs/site/src/` 可以标为核心）；CI、构建和依赖文件无论怎么命名都不算测试（`.github/workflows/integration_test.yml` 属于 CI），`CODEOWNERS`、贡献规则和 agent 指令文件即使以 `.md` 结尾或位于 `docs/` 下也不算文档。
+
+**检查点。** 等级可以在两个检查点要求人工确认：`start`，Job 第一次代表用户发言或开始写代码之前（要发认领评论时是 claim，否则是 worktree，除非这个 Job 确实已经发过认领评论）；`submit`，推送和开 PR 之前。`risk.confirm` 把等级映射到检查点，默认 `{"P0": ["start", "submit"], "P1": ["submit"], "P2": []}`，没写的等级保留默认值。检查点只会收紧闸门（auto 变成 confirm，confirm 和 off 不变），所以 `gates` 始终是下限，风险不会放宽它。还没有定级的 Job（在有风险等级之前就做完 triage 的）在 diff 定级前按 P0 处理。闸门在要批准的内容上方显示等级和理由。这一行计入闸门的 token，并随 Job 更新：等级或理由变化时会刷新，对旧内容的批准不会放行，人已编辑的文本保留。看板、作业详情和 `status` 都会显示等级。
+
+尚未覆盖：babysit 阶段的修复在推送前会评审，但不会重新定级。
 
 ## 7. 数据与状态
 

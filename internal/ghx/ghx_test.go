@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yintamaa/gh-assistant/internal/risk"
 )
 
 func TestCheckReadOnly(t *testing.T) {
@@ -235,5 +237,19 @@ func TestPipelineWriteShapes(t *testing.T) {
 	}
 	if err := CheckCommand("git", allowed[3][1:], Policy{}); err == nil {
 		t.Fatal("worktree add allowed read-only")
+	}
+}
+
+func TestParseNumstat(t *testing.T) {
+	out := "3\t1\tinternal/a.go\x00-\t-\tassets/logo.png\x0010\t0\t\x00old/b.go\x00new/b.go\x00"
+	got := parseNumstat(out)
+	want := []risk.FileStat{{Path: "internal/a.go", Added: 3, Deleted: 1}, {Path: "assets/logo.png"}, {Path: "new/b.go", Added: 10}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%d: %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

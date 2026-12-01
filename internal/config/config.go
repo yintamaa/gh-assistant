@@ -14,6 +14,7 @@ import (
 
 	"github.com/yintamaa/gh-assistant/internal/agents"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
+	"github.com/yintamaa/gh-assistant/internal/risk"
 )
 
 // Roles are the agent roles, in pipeline order.
@@ -52,6 +53,9 @@ type Config struct {
 	Watch Watch             `json:"watch"`
 	// Budget bounds the tokens gh-assistant's own agent calls may use.
 	Budget Budget `json:"budget"`
+	// Risk sets which checkpoints need a person per risk level (see
+	// RiskConfirm and internal/risk).
+	Risk *Risk `json:"risk,omitempty"`
 	// Repos lists bound profile IDs to work on; empty means all profiles.
 	Repos    []string                   `json:"repos"`
 	Profiles map[string]json.RawMessage `json:"profiles,omitempty"`
@@ -69,6 +73,56 @@ type Watch struct {
 	// AutoRun starts a job for new eligible candidates (subject to gates and
 	// limits); otherwise watch only reports them.
 	AutoRun bool `json:"autoRun,omitempty"`
+}
+
+// Risk checkpoints: where a job's risk level can require a person.
+const (
+	// CheckpointStart is before the job first speaks for you or writes code:
+	// the claim comment, or the worktree when no claim is posted.
+	CheckpointStart = "start"
+	// CheckpointSubmit is before the branch is pushed and the PR opened.
+	CheckpointSubmit = "submit"
+)
+
+// Risk maps risk levels to the checkpoints that need a person. A risk
+// checkpoint only ever tightens a gate: an auto gate becomes confirm, a
+// confirm or off gate is left as it is.
+type Risk struct {
+	// Confirm lists, per level (P0, P1, P2), the checkpoints ("start",
+	// "submit") that need a person. A level left out keeps its default
+	// (DefaultRiskConfirm); an empty list means none.
+	Confirm map[string][]string `json:"confirm,omitempty"`
+}
+
+// DefaultRiskConfirm: high-risk work is approved before it starts and
+// before it is submitted, low-risk work before it is submitted, and work
+// that only touches tests and docs follows the gates alone.
+var DefaultRiskConfirm = map[string][]string{
+	string(risk.High): {CheckpointStart, CheckpointSubmit},
+	string(risk.Low):  {CheckpointSubmit},
+	string(risk.None): {},
+}
+
+// RiskConfirm reports whether a job at level needs a person at checkpoint.
+// An empty or unknown level is treated as P0.
+func (l *Loaded) RiskConfirm(level risk.Level, checkpoint string) bool {
+	if !risk.Valid(level) {
+		level = risk.High
+	}
+	var list []string
+	ok := false
+	if l.Config.Risk != nil {
+		list, ok = l.Config.Risk.Confirm[string(level)]
+	}
+	if !ok {
+		list = DefaultRiskConfirm[string(level)]
+	}
+	for _, c := range list {
+		if c == checkpoint {
+			return true
+		}
+	}
+	return false
 }
 
 // Budget bounds gh-assistant's own token use. Limits count input, output
@@ -294,6 +348,21 @@ func Parse(data []byte) (*Loaded, error) {
 			errs = append(errs, fmt.Sprintf("gates.%s: this stage cannot be turned off", stage))
 		}
 	}
+	var riskConfirm map[string][]string
+	if cfg.Risk != nil {
+		riskConfirm = cfg.Risk.Confirm
+	}
+	for _, level := range sortedKeys(riskConfirm) {
+		if !risk.Valid(risk.Level(level)) {
+			errs = append(errs, fmt.Sprintf("risk.confirm.%s: unknown level (use P0, P1 or P2)", level))
+			continue
+		}
+		for _, c := range riskConfirm[level] {
+			if c != CheckpointStart && c != CheckpointSubmit {
+				errs = append(errs, fmt.Sprintf("risk.confirm.%s: %q must be start or submit", level, c))
+			}
+		}
+	}
 	if cfg.Watch.ScanSeconds < 0 || cfg.Watch.GraceSeconds < 0 || cfg.Watch.BabysitSeconds < 0 {
 		errs = append(errs, "watch intervals must not be negative")
 	}
@@ -344,7 +413,7 @@ func AddProfileTo(cfg *Config, p profiles.Profile) error {
 	return nil
 }
 
-func sortedKeys(m map[string]string) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
