@@ -26,7 +26,7 @@ func issueComments(e *env) int {
 	return n
 }
 
-// Triage calls it P2, but the diff changes production code: P1, and with
+// Triage calls it P2, but the diff changes the project's code: P1, and with
 // the default checkpoints the PR waits for a person; the claim did not.
 func TestRiskP1WaitsBeforeSubmit(t *testing.T) {
 	e := newEnv(t, defaultRisk)
@@ -40,7 +40,7 @@ func TestRiskP1WaitsBeforeSubmit(t *testing.T) {
 		t.Fatalf("risk %+v", job.Risk)
 	}
 	reasons := strings.Join(job.Risk.Reasons, "; ")
-	if !strings.Contains(reasons, "the fake agent says P2") || !strings.Contains(reasons, "diff: production code in 1 file") {
+	if !strings.Contains(reasons, "the fake agent says P2") || !strings.Contains(reasons, "diff: changes the project's code in 1 file") {
 		t.Fatalf("reasons: %s", reasons)
 	}
 	if !strings.HasPrefix(g.Risk, "P1 (low risk)") || !strings.HasPrefix(g.Describe(), "Risk: P1 (low risk)") {

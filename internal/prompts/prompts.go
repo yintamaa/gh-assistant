@@ -89,10 +89,10 @@ Decide whether this issue is a good fit for one focused pull request:
 - Locate the code to change and estimate the size: S (under ~50 lines), M (~50-300), L (larger or cross-cutting).
 - Not a fit: already fixed, needs a design decision or maintainer discussion first, unclear or not reproducible from the description, too large, or needs access you do not have.
 - plan: two or three sentences a maintainer can read in a claim comment. eta: a short estimate such as "1-2 days".
-- risk: how dangerous the change you would make is, judged from the code it touches; when in doubt pick the more severe level.
-  - P2: only tests, test data or documentation change; production behavior is unchanged (for example a flaky test or a typo in docs).
-  - P1: production code changes in a contained, reversible way, such as a bug fix with a reproduction or a small additive change, and nothing below applies.
-  - P0: it touches security, authentication, permissions or credentials; persisted data, migrations, schemas, wire protocols or public APIs; default behavior that users rely on; deleting data; concurrency or locking at the core; CI, release, build or dependency files; or it is large or cross-cutting.
+- risk: what a mistake would cost if this ran unattended: to the project and its users once merged, to the maintainers who must decide and review, and to the contributor whose name is on the pull request. Judge from the code you would change; when in doubt pick the more severe level.
+  - P2: does not change the project's behavior: only tests, test data, documentation or comments. A mistake costs at most a rejected pull request, and a reviewer sees at a glance whether it is right.
+  - P1: changes the project's behavior, but exactly the problem the issue describes and reproduces: in one place, nothing beyond what the issue asks for, proven by existing or new tests, easy for a maintainer to verify; and nothing below applies.
+  - P0: any of these. A mistake would be costly once merged: security, authentication, permissions or credentials; data formats or migrations; protocols or compatibility; concurrency at the core. It decides for the maintainers: adds, removes or changes a public API, CLI flag, configuration option or default; adds or upgrades a dependency; changes CI, release or build; changes CODEOWNERS, contribution rules or agent instructions; touches what the project calls its core; or the issue leaves the approach open. It is hard to review: large, cross-module, or a refactor.
   riskReason: one sentence naming what decided the level.
 
 Answer with JSON only, matching the schema.`

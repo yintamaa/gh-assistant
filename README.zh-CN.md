@@ -168,7 +168,7 @@ gh assistant serve --open
 - **身份**在运行时推出：登录名来自 `gh api user`，姓名和邮箱来自 `git config`，邮箱缺省时用 `<id>+<login>@users.noreply.github.com`。可以用 `"identity": {"github": "your-github-login", "name": "...", "email": "..."}` 覆盖。
 - **工作目录。** checkout 默认放在 `<workdir>/<owner>/<repo>`，每个 issue 的 worktree 为 `<workdir>/<owner>/<repo>-<issue>`；profile 的 `checkout` 可以覆盖。
 - **闸门。** 每个阶段可设 `auto`、`confirm` 或 `off`。claim 和 submit 默认 `confirm`：在终端里会询问，否则 Job 等到你用 `--yes` 重跑或在控制台里批准。确认闸门会先准备好它要批准的原文（认领评论、PR 标题和描述），阶段发出的就是这段文本。`babysit` 设为 `confirm` 时，每轮先询问，对评审意见的普通回复也要等批准后才发。`off` 会跳过 claim，对其他阶段则暂停 Job；worktree、implement、review、done 不能关闭。
-- **风险等级。** 每个 Job 在 triage 时定级为 P0（高危）、P1（低危）或 P2（无风险），submit 前再按 diff 判定一次，等级只升不降。P2 只改测试和文档；P1 以局部方式改生产代码；P0 涉及安全、数据、schema 或协议，CI、构建或依赖文件，profile 的 `risk.highPaths`，或者改动大。`risk.confirm` 指定各等级在哪里需要你确认：`start`（认领之前；不发认领评论时为建 worktree 之前）和 `submit`。默认值：
+- **风险等级。** 每个 Job 在 triage 时定级为 P0（高危）、P1（低危）或 P2（无风险），submit 前再按 diff 判定一次，等级只升不降。等级衡量的是无人值守时出错的代价：P2 不改变项目行为（测试、文档）；P1 只在 issue 要求的那一处改变行为，并有测试证明；P0 合入后出错代价大（安全、数据、协议），或替维护者做决定（公开 API、配置项、默认值、依赖、CI、构建、profile 的 `risk.highPaths`、方案未定），或难以评审（改动大、跨模块）。`risk.confirm` 指定各等级在哪里需要你确认：`start`（认领之前；不发认领评论时为建 worktree 之前）和 `submit`。默认值：
 
   ```json
   "risk": { "confirm": { "P0": ["start", "submit"], "P1": ["submit"], "P2": [] } }

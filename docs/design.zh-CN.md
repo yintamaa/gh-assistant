@@ -82,18 +82,20 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 
 ### 6.1 风险等级
 
-每个 Job 都按改动的危险程度定级（`internal/risk`），从高到低：
+每个 Job 都按“无人值守时出错的代价”定级（`internal/risk`）：PR 合入后对上游项目及其用户的影响，对需要拍板和评审的维护者的影响，以及对 PR 和评论署名者（用户本人）的影响。从高到低：
 
 | 等级 | 含义 | 例子 |
 |---|---|---|
-| **P0**（高危） | 涉及安全、鉴权、权限或凭据；持久化数据、迁移、schema、线协议或公开 API；用户依赖的默认行为；删除数据；CI、发布、构建或依赖文件；profile 在 `risk.highPaths` 里列出的路径；或者改动大、跨模块 | `.github/workflows/*`、`go.mod`、`db/migrations/*.sql`、`internal/auth/*`、600 行的重构 |
-| **P1**（低危） | 以局部、可回退的方式改生产代码，且不涉及任何 P0 情形 | 有复现的 bug 修复、新增一个小选项 |
-| **P2**（无风险） | 只改测试、测试数据或文档，生产行为不变 | 修 flaky 测试、改文档错别字 |
+| **P0**（高危） | 满足任一：合入后出错代价大（安全、鉴权、权限、凭据；数据格式和迁移；协议和兼容性；核心并发）；替维护者做决定（增删改公开 API、CLI 参数、配置项或默认值；新增或升级依赖；改 CI、发布或构建；改 CODEOWNERS、贡献规则或 agent 指令；碰项目标为核心的路径，即 `risk.highPaths`；issue 里方案未定）；维护者难以评审（改动大、跨模块、重构） | `.github/workflows/*`、`go.mod`、`db/migrations/*.sql`、`internal/auth/*`、新增配置项、600 行的重构 |
+| **P1**（低危） | 改变项目行为，但改的正是 issue 描述清楚、可复现的那个问题：改动集中在一处，行为变化不超出 issue 的要求，有现有或新增测试证明，维护者容易验证；不涉及任何 P0 情形 | 有复现的 bug 修复 |
+| **P2**（无风险） | 不改变项目对外行为：只改测试、测试数据、文档或注释。做错最多是 PR 被拒，维护者一眼能看出对错 | 修 flaky 测试、改文档错别字 |
+
+路径看不出来的部分（是否改了 API 或默认值、方案是否已定、改动是否超出 issue）由 agent 判断；下面的确定性检查只能上调它给出的等级。
 
 等级判定两次，只升不降：
 
 1. **triage 时。** triage agent 按它要做的改动定级（`risk`、`riskReason`），拿不准时要求选更高的等级。之后由确定性信号上调：issue 标签涉及安全、漏洞或 CVE、破坏性变更、迁移、数据丢失或隐私；计划修改的路径（`location`）属于高危；规模为 `L`。计划只改测试还不能证明什么，所以不会让等级下降。agent 没有给出有效等级时按 P0 处理。
-2. **submit 前按 diff 判定**（`git diff --numstat --no-renames origin/<默认分支>...HEAD`，重命名的新旧两个路径都参与判定）：只改测试和文档为 P2，改了生产代码为 P1，碰到高危路径、或测试与文档以外改动超过 400 行或 15 个文件为 P0。以实际要提交的内容为准，不看计划：计划“只改测试”却改了生产代码，就是 P1。submit 合并默认分支之后、推送之前会再判定一次，因为无冲突的合并也可能把改动带到别的路径；等级若升高、且 submit 需要人工确认（来自 `risk.confirm` 或 `gates.submit`），会再次询问。这第二次判定必须成功；闸门前的那次判定在 diff 还读不到时（默认分支改了但还没拉取）保留当前等级。
+2. **submit 前按 diff 判定**（`git diff --numstat --no-renames origin/<默认分支>...HEAD`，重命名的新旧两个路径都参与判定）：只改测试和文档为 P2，改了其他文件为 P1（diff 分不清注释和代码），碰到高危路径、或测试与文档以外改动超过 400 行或 15 个文件为 P0。以实际要提交的内容为准，不看计划：计划“只改测试”却改了项目代码，就是 P1。submit 合并默认分支之后、推送之前会再判定一次，因为无冲突的合并也可能把改动带到别的路径；等级若升高、且 submit 需要人工确认（来自 `risk.confirm` 或 `gates.submit`），会再次询问。这第二次判定必须成功；闸门前的那次判定在 diff 还读不到时（默认分支改了但还没拉取）保留当前等级。
 
 测试和文档按路径识别：`test`、`tests`、`__tests__`、`testdata`、`fixtures`、`docs` 等目录；`*_test.*`、`*.test.*`、`*.spec.*`、`test_*.py` 等文件名；`.md`、`.rst`、`.golden`、`.snap` 等扩展名。高危路径包括 CI 和构建文件（`.github/`、`Makefile`、`Dockerfile`）、依赖清单和锁文件、`CODEOWNERS`、agent 指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.cursorrules`）、schema 文件（`.sql`、`.proto`、`.graphql`）、密钥材料，路径中含 `auth`、`security`、`crypto`、`secret`、`credential`、`permission`、`migration`、`schema`、`billing`、`payment` 等词，以及 profile 的 `risk.highPaths`（对完整路径或文件名做 glob 匹配，或以 `/` 结尾的目录前缀）。测试文件永远不算高危，即使位于 `auth/` 或 `risk.highPaths` 列出的目录下；CI、构建和依赖文件无论怎么命名都不算测试（`.github/workflows/integration_test.yml` 属于 CI），`CODEOWNERS` 和 agent 指令文件即使以 `.md` 结尾或位于 `docs/` 下也不算文档。
 

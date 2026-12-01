@@ -8,10 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Risk levels: each job is graded P0 (high), P1 (low) or P2 (none). The triage agent grades the change it plans
-  (`risk`, `riskReason`), issue labels, planned paths and size `L` can raise it, and before submit the diff raises
-  it again (tests and docs only: P2; production code: P1; security, data, schema, CI, build or dependency paths,
-  the profile's new `risk.highPaths`, or a large change: P0). The level never goes down.
+- Risk levels: each job is graded by what a mistake would cost unattended, to the upstream project, its maintainers
+  and the contributor: P2 (none) does not change the project's behavior; P1 (low) changes it exactly where the issue
+  asks; P0 (high) is costly if wrong once merged, decides for the maintainers, or is hard to review. The triage agent
+  grades the change it plans (`risk`, `riskReason`); issue labels, planned paths and size `L` can raise it, and
+  before submit the diff raises it again (tests and docs only: P2; other files: P1; security, data, schema, CI,
+  build, dependency, CODEOWNERS or agent instruction paths, the profile's new `risk.highPaths`, or a large change:
+  P0). The level never goes down.
 - `risk.confirm` maps levels to the checkpoints that need a person, `start` (before the claim, or the worktree when
   none is posted) and `submit`; default P0 at both, P1 at submit, P2 at neither. A checkpoint only turns an `auto`
   gate into `confirm`. Gates show the level and its reasons; the board, job detail and `status` show the level.

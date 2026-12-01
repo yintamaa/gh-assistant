@@ -48,7 +48,7 @@ func TestDiffLevels(t *testing.T) {
 		why   string
 	}{
 		{"tests only", []FileStat{{"a/a_test.go", 20, 3}, {"docs/x.md", 2, 1}}, None, "only tests and docs"},
-		{"code", []FileStat{{"a/a.go", 10, 2}, {"a/a_test.go", 30, 0}}, Low, "production code in 1 file"},
+		{"code", []FileStat{{"a/a.go", 10, 2}, {"a/a_test.go", 30, 0}}, Low, "changes the project's code in 1 file"},
 		{"ci", []FileStat{{".github/workflows/ci.yml", 1, 1}}, High, "CI"},
 		{"deps", []FileStat{{"go.mod", 1, 1}, {"a/a.go", 1, 0}}, High, "dependencies"},
 		{"auth", []FileStat{{"server/internal/auth/session.go", 4, 1}}, High, "security"},
@@ -56,7 +56,7 @@ func TestDiffLevels(t *testing.T) {
 		{"migration", []FileStat{{"db/migrations/0042_add.sql", 9, 0}}, High, "schema"},
 		{"large", []FileStat{{"a/a.go", 300, 150}}, High, "large change"},
 		{"many files", manyFiles(16), High, "large change"},
-		{"author is not auth", []FileStat{{"web/src/author.ts", 3, 1}}, Low, "production code"},
+		{"author is not auth", []FileStat{{"web/src/author.ts", 3, 1}}, Low, "project's code"},
 		{"a workflow named like a test", []FileStat{{".github/workflows/integration_test.yml", 2, 0}}, High, "CI"},
 		{"core test stays a test", []FileStat{{"server/internal/auth/x_test.go", 2, 0}}, None, "only tests"},
 		{"codeowners in docs", []FileStat{{"docs/CODEOWNERS", 1, 0}}, High, "review ownership"},

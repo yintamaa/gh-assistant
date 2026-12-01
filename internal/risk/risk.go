@@ -1,17 +1,22 @@
-// Package risk grades how dangerous an automated change is, so the pipeline
-// can ask a person before risky work speaks for the user or leaves the
-// machine.
+// Package risk grades what a mistake in an unattended contribution would
+// cost: to the upstream project and its users once merged, to the
+// maintainers who must decide and review, and to the contributor whose name
+// is on the pull request. The pipeline asks a person before risky work
+// speaks for the user or leaves the machine.
 //
 // Three levels, most severe first:
 //
-//   - P0 (high): touches security, credentials or permissions; persisted data,
-//     migrations, schemas, wire protocols or public APIs; CI, release, build or
-//     dependency manifests; paths the repository profile marks as high risk;
-//     or a large, cross-cutting change.
-//   - P1 (low): changes production code in a contained, reversible way (a bug
-//     fix with a reproduction, a small additive change) and touches nothing P0.
-//   - P2 (none): changes only tests, test data or documentation; production
-//     behavior is unchanged.
+//   - P0 (high): costly if wrong once merged (security, credentials,
+//     permissions, data formats and migrations, protocols and
+//     compatibility); decides for the maintainers (public APIs, options and
+//     defaults, dependencies, CI, release and build, CODEOWNERS, contribution
+//     rules and agent instructions, the paths a project calls its core, an
+//     approach the issue leaves open); or hard to review (large,
+//     cross-module, a refactor).
+//   - P1 (low): changes the project's behavior exactly where the issue asks,
+//     in one place, proven by tests, easy to verify; nothing P0 applies.
+//   - P2 (none): does not change the project's behavior: only tests, test
+//     data, documentation or comments.
 //
 // A level is assessed from the triage agent's judgement and raised by
 // deterministic signals (issue labels, planned paths, size), then raised again
@@ -161,7 +166,7 @@ func Diff(files []FileStat, r Rules) Assessment {
 	case code == 0:
 		a.raise(None, "diff: only tests and docs")
 	default:
-		a.raise(Low, fmt.Sprintf("diff: production code in %d file(s)", code))
+		a.raise(Low, fmt.Sprintf("diff: changes the project's code in %d file(s)", code))
 	}
 	for i, h := range high {
 		if i == 5 {
@@ -171,7 +176,7 @@ func Diff(files []FileStat, r Rules) Assessment {
 		a.raise(High, "diff: "+h)
 	}
 	if lines > LargeLines || code > LargeFiles {
-		a.raise(High, fmt.Sprintf("diff: large change (%d lines in %d production files)", lines, code))
+		a.raise(High, fmt.Sprintf("diff: large change, hard to review (%d lines in %d code files)", lines, code))
 	}
 	return a
 }

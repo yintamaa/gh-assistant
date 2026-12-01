@@ -149,13 +149,18 @@ data always goes to a human.
 
 ### 6.1 Risk levels
 
-Every job is graded by how dangerous its change is (`internal/risk`), most severe first:
+Every job is graded by what a mistake would cost if it ran unattended (`internal/risk`): to the upstream project and
+its users once the pull request is merged, to the maintainers who must decide and review, and to the user whose
+name is on the pull request and comments. Most severe first:
 
 | Level | Meaning | Examples |
 |---|---|---|
-| **P0** (high) | Touches security, authentication, permissions or credentials; persisted data, migrations, schemas, wire protocols or public APIs; default behavior users rely on; deleting data; CI, release, build or dependency files; paths the profile lists in `risk.highPaths`; or is large or cross-cutting | `.github/workflows/*`, `go.mod`, `db/migrations/*.sql`, `internal/auth/*`, a 600-line refactor |
-| **P1** (low) | Changes production code in a contained, reversible way and touches nothing P0 | a bug fix with a reproduction, a small additive option |
-| **P2** (none) | Changes only tests, test data or documentation; production behavior is unchanged | a flaky test, a typo in the docs |
+| **P0** (high) | Any of: a mistake would be costly once merged (security, authentication, permissions, credentials; data formats and migrations; protocols and compatibility; core concurrency); it decides for the maintainers (adds, removes or changes a public API, CLI flag, configuration option or default; adds or upgrades a dependency; changes CI, release or build; changes CODEOWNERS, contribution rules or agent instructions; touches the paths the project calls its core, `risk.highPaths`; the issue leaves the approach open); it is hard to review (large, cross-module, a refactor) | `.github/workflows/*`, `go.mod`, `db/migrations/*.sql`, `internal/auth/*`, a new config option, a 600-line refactor |
+| **P1** (low) | Changes the project's behavior, but exactly the problem the issue describes and reproduces: in one place, nothing beyond what the issue asks for, proven by existing or new tests, easy for a maintainer to verify; nothing P0 applies | a bug fix with a reproduction |
+| **P2** (none) | Does not change the project's behavior: only tests, test data, documentation or comments. A mistake costs at most a rejected pull request, and a maintainer sees at a glance whether it is right | a flaky test, a typo in the docs |
+
+The agent judges what paths cannot show (an API or default change, an open approach, whether a change stays within
+the issue); the deterministic checks below can only raise its level.
 
 The level is assessed twice and only ever goes up:
 
@@ -165,9 +170,9 @@ The level is assessed twice and only ever goes up:
    high risk; size `L`. A planned test-only change proves nothing yet, so it never lowers the level. An answer
    without a valid level counts as P0.
 2. **Before submit, from the diff** (`git diff --numstat --no-renames origin/<default>...HEAD`, so a rename is
-   graded on both paths): only tests and docs is P2, production code is P1, a high-risk path or more than 400 changed
-   lines or 15 files outside tests and docs is P0. What would be submitted decides, whatever the plan said: a
-   "test-only" plan that changed production code is P1. The diff is graded again after submit merges the base branch
+   graded on both paths): only tests and docs is P2, any other file is P1 (the diff cannot tell a comment from code),
+   a high-risk path or more than 400 changed lines or 15 files outside tests and docs is P0. What would be submitted
+   decides, whatever the plan said: a "test-only" plan that changed the project's code is P1. The diff is graded again after submit merges the base branch
    and before it pushes, since a clean merge can carry the change into another path; if the level rose and submit
    needs a person (by `risk.confirm` or by `gates.submit`), the gate is asked anew. That second grading must succeed; the one before the
    gate keeps the current level when the diff cannot be read yet (a default branch changed but not fetched).

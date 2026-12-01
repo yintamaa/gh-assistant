@@ -257,9 +257,11 @@ agent, by model, by project (the job's repository) and by job. The default scope
   as well. `off` skips claim; for other stages it pauses the job.
   Worktree, implement, review and done cannot be turned off.
 - **Risk levels.** Each job is graded P0 (high), P1 (low) or P2 (none) at triage and again from the diff before
-  submit; the level only goes up. P2 changes only tests and docs; P1 changes production code in a contained way; P0
-  touches security, data, schemas or protocols, CI, build or dependency files, the profile's `risk.highPaths`, or is
-  large. `risk.confirm` says where a level needs you: `start` (before the claim, or the worktree when no claim is
+  submit; the level only goes up. The level is what a mistake would cost unattended: P2 does not change the project's
+  behavior (tests, docs); P1 changes it exactly where the issue asks, in one place, proven by tests; P0 would be
+  costly if wrong once merged (security, data, protocols), decides for the maintainers (public APIs, options,
+  defaults, dependencies, CI, build, the profile's `risk.highPaths`, an open approach) or is hard to review (large,
+  cross-module). `risk.confirm` says where a level needs you: `start` (before the claim, or the worktree when no claim is
   posted) and `submit`. Defaults:
 
   ```json
