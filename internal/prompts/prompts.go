@@ -89,6 +89,11 @@ Decide whether this issue is a good fit for one focused pull request:
 - Locate the code to change and estimate the size: S (under ~50 lines), M (~50-300), L (larger or cross-cutting).
 - Not a fit: already fixed, needs a design decision or maintainer discussion first, unclear or not reproducible from the description, too large, or needs access you do not have.
 - plan: two or three sentences a maintainer can read in a claim comment. eta: a short estimate such as "1-2 days".
+- risk: how dangerous the change you would make is, judged from the code it touches; when in doubt pick the more severe level.
+  - P2: only tests, test data or documentation change; production behavior is unchanged (for example a flaky test or a typo in docs).
+  - P1: production code changes in a contained, reversible way, such as a bug fix with a reproduction or a small additive change, and nothing below applies.
+  - P0: it touches security, authentication, permissions or credentials; persisted data, migrations, schemas, wire protocols or public APIs; default behavior that users rely on; deleting data; concurrency or locking at the core; CI, release, build or dependency files; or it is large or cross-cutting.
+  riskReason: one sentence naming what decided the level.
 
 Answer with JSON only, matching the schema.`
 }
@@ -249,8 +254,8 @@ func schema(props string, required ...string) []byte {
 // Output schemas. Codex requires every property to be required and
 // additionalProperties false.
 var (
-	TriageSchema = schema(`"fit":{"type":"boolean"},"reason":{"type":"string"},"location":{"type":"array","items":{"type":"string"}},"size":{"type":"string","enum":["S","M","L"]},"plan":{"type":"string"},"eta":{"type":"string"}`,
-		"fit", "reason", "location", "size", "plan", "eta")
+	TriageSchema = schema(`"fit":{"type":"boolean"},"reason":{"type":"string"},"location":{"type":"array","items":{"type":"string"}},"size":{"type":"string","enum":["S","M","L"]},"plan":{"type":"string"},"eta":{"type":"string"},"risk":{"type":"string","enum":["P0","P1","P2"]},"riskReason":{"type":"string"}`,
+		"fit", "reason", "location", "size", "plan", "eta", "risk", "riskReason")
 	ImplementSchema = schema(`"summary":{"type":"string"},"commitMessage":{"type":"string"},"prTitle":{"type":"string"},"failingTest":{"type":"string"},"testFailedBeforeFix":{"type":"boolean"},"notes":{"type":"string"}`,
 		"summary", "commitMessage", "prTitle", "failingTest", "testFailedBeforeFix", "notes")
 	ReviewSchema = schema(`"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"severity":{"type":"string","enum":["P0","P1","P2","P3"]},"title":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer"},"detail":{"type":"string"}},"required":["severity","title","file","line","detail"]}}`,

@@ -2,7 +2,7 @@
 // stopped for a person.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
-import { ago, statusChip, needsLabel, track, ref, timeEl, mark, stageName, actionWord } from './fmt.js';
+import { ago, statusChip, needsLabel, track, ref, timeEl, mark, stageName, actionWord, riskChip } from './fmt.js';
 import { t } from './i18n.js';
 
 function kindWord(kind) {
@@ -76,6 +76,12 @@ function gateDetail(j, redraw) {
   const rejecting = state.rejecting === j.id;
   const running = j.console && j.console.running;
   const parts = [h('div', { class: 'gate-what' }, t('inbox.gateWhat', { stage: stageName(g.stage), summary: g.summary }))];
+  if (g.risk) {
+    // g.risk is "P1 (low risk) (reasons)" as the gate was prepared: the chip
+    // carries the level, the line the reasons.
+    const m = /^(P[0-2]) \([^)]*\) \((.*)\)$/s.exec(g.risk);
+    parts.unshift(h('div', { class: 'gate-risk small' }, riskChip(m ? m[1] : j.risk), ' ', m ? m[2] : g.risk));
+  }
   let titleInput = null;
   let bodyInput = null;
   if (g.kind === 'pr-create') {

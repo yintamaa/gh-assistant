@@ -71,6 +71,19 @@ type Triage struct {
 	Size     string   `json:"size"`
 	Plan     string   `json:"plan"`
 	ETA      string   `json:"eta"`
+	// Risk and RiskReason are the agent's own grading (P0, P1, P2); the
+	// job's assessed level is Job.Risk.
+	Risk       string `json:"risk,omitempty"`
+	RiskReason string `json:"riskReason,omitempty"`
+}
+
+// Risk is a job's assessed risk level (internal/risk) and why. It is set at
+// triage and raised from the diff before submit; it never goes down.
+type Risk struct {
+	Level   string   `json:"level"`
+	Reasons []string `json:"reasons,omitempty"`
+	// DiffSHA is the commit whose diff was last assessed.
+	DiffSHA string `json:"diffSHA,omitempty"`
 }
 
 // Finding is one review finding.
@@ -186,6 +199,7 @@ type Job struct {
 	Rounds    int           `json:"reviewRounds,omitempty"`
 	Log       string        `json:"log,omitempty"`
 	Triage    *Triage       `json:"triage,omitempty"`
+	Risk      *Risk         `json:"risk,omitempty"`
 	Claim     *ClaimState   `json:"claim,omitempty"`
 	Findings  []Finding     `json:"findings,omitempty"`
 	Summary   string        `json:"summary,omitempty"`

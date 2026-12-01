@@ -92,7 +92,7 @@ gh assistant serve --open                        # the same jobs and config in a
 
 | Stage | What happens | Default gate |
 |---|---|---|
-| triage | Re-checks the scan filters, clones or fetches the checkout, and asks the triage agent, working in a throwaway snapshot of `origin/<default>`, for `fit`, `reason`, `location`, `size`, `plan`, `eta`. Not a fit: the job is discarded with the reason. | auto |
+| triage | Re-checks the scan filters, clones or fetches the checkout, and asks the triage agent, working in a throwaway snapshot of `origin/<default>`, for `fit`, `reason`, `location`, `size`, `plan`, `eta` and a risk level. Not a fit: the job is discarded with the reason. | auto |
 | claim | Re-checks for other claims and linked PRs right before posting and honours `activeClaimsPerRepo`; posts the profile's claim template. The claim is renewed every `renewHours` until the PR is open. | **confirm** |
 | worktree | `<checkout>-<issue>` on branch `fix/<issue>-<slug>` from the upstream default branch (the checkout's `origin` must be the upstream). Every commit the pipeline makes carries your identity as `-c user.name/user.email`; no git config is written. | auto |
 | implement | The implement agent writes a failing test first, then the fix; the profile's verify commands run; the change is committed. | auto |
@@ -256,6 +256,19 @@ agent, by model, by project (the job's repository) and by job. The default scope
   text. With `babysit` set to `confirm`, each pass asks first and a plain reply to review comments waits for approval
   as well. `off` skips claim; for other stages it pauses the job.
   Worktree, implement, review and done cannot be turned off.
+- **Risk levels.** Each job is graded P0 (high), P1 (low) or P2 (none) at triage and again from the diff before
+  submit; the level only goes up. P2 changes only tests and docs; P1 changes production code in a contained way; P0
+  touches security, data, schemas or protocols, CI, build or dependency files, the profile's `risk.highPaths`, or is
+  large. `risk.confirm` says where a level needs you: `start` (before the claim, or the worktree when no claim is
+  posted) and `submit`. Defaults:
+
+  ```json
+  "risk": { "confirm": { "P0": ["start", "submit"], "P1": ["submit"], "P2": [] } }
+  ```
+
+  A risk checkpoint only turns an `auto` gate into `confirm`; it never loosens `gates`. To let low-risk work run on
+  its own, set `"P1": []`. Mark a repository's core paths in its profile:
+  `"risk": { "highPaths": ["server/internal/assistant/", "schema/*"] }`. Details: [design, section 6.1](docs/design.md#61-risk-levels).
 - **Profiles.** There are no built-in repositories. A profile starts from safe defaults (no claim comments, merge
   the base branch, never force-push, English, Conventional Commits) and `bind` refines it. Fields you set replace
   defaults, nested objects merge field by field, arrays replace, unknown fields are errors.

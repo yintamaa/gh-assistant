@@ -156,7 +156,13 @@ type World struct {
 
 // AgentWorld scripts the fake agents and records their calls.
 type AgentWorld struct {
-	Fit            bool            `json:"fit"`
+	Fit bool `json:"fit"`
+	// Risk is the triage answer's risk level (default P2); Location the paths
+	// it plans to change (default fix.txt).
+	Risk     string   `json:"risk,omitempty"`
+	Location []string `json:"location,omitempty"`
+	// ImplementFile is a file the implement agent also writes, besides fix.txt.
+	ImplementFile  string          `json:"implementFile,omitempty"`
 	Reviews        []int           `json:"reviews"` // P1 findings per review call
 	ReviewCalls    int             `json:"reviewCalls"`
 	ImplementCalls int             `json:"implementCalls"`
@@ -513,7 +519,15 @@ func fakeAgent(provider string, args []string) int {
 	switch {
 	case strings.Contains(p, "You are triaging"):
 		a.Roles = append(a.Roles, provider+":triage")
-		answer = map[string]any{"fit": a.Fit, "reason": "small and clear", "location": []string{"fix.txt"}, "size": "S", "plan": "Add a test, then fix it.", "eta": "1 day"}
+		level, loc := a.Risk, a.Location
+		if level == "" {
+			level = "P2"
+		}
+		if loc == nil {
+			loc = []string{"fix.txt"}
+		}
+		answer = map[string]any{"fit": a.Fit, "reason": "small and clear", "location": loc, "size": "S", "plan": "Add a test, then fix it.", "eta": "1 day",
+			"risk": level, "riskReason": "the fake agent says " + level}
 	case strings.Contains(p, "You are implementing"):
 		a.Roles = append(a.Roles, provider+":implement")
 		a.ImplementCalls++
@@ -535,6 +549,11 @@ func fakeAgent(provider string, args []string) int {
 		}
 		fmt.Fprintf(f, "fix %d\n", a.ImplementCalls)
 		f.Close()
+		if a.ImplementFile != "" {
+			extra := filepath.Join(dir, a.ImplementFile)
+			_ = os.MkdirAll(filepath.Dir(extra), 0o755)
+			_ = os.WriteFile(extra, []byte(fmt.Sprintf("change %d\n", a.ImplementCalls)), 0o644)
+		}
 		answer = map[string]any{"summary": "fixed it", "commitMessage": "fix: handle the bug\n\nAdds a test.", "prTitle": "fix: handle the bug", "failingTest": "test -f fix.txt", "testFailedBeforeFix": true, "notes": ""}
 	case strings.Contains(p, "You are an independent reviewer"):
 		a.Roles = append(a.Roles, provider+":review")

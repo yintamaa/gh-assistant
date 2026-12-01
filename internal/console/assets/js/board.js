@@ -3,7 +3,7 @@
 // and words; a stopped job can be resumed or abandoned in place.
 import { h, clear } from './dom.js';
 import * as api from './api.js';
-import { ago, stamp, icon, lanes, lane, stateWord, mark, rowNote } from './fmt.js';
+import { ago, stamp, icon, lanes, lane, stateWord, mark, rowNote, riskChip } from './fmt.js';
 import { t } from './i18n.js';
 
 const DONE_LIMIT = 6;
@@ -37,6 +37,7 @@ function rowLink(j) {
     h('div', { class: 'wrow-main' },
       h('div', { class: 'wrow-line1' },
         h('span', { class: 'wrow-title', title }, title),
+        riskChip(j.risk),
         h('span', { class: `wrow-state ${word.tone}` }, word.text)),
       refLine(j, rowNote(j))),
     h('div', { class: 'wrow-aside' },

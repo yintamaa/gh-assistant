@@ -32,7 +32,7 @@ func (a *app) status(args []string) error {
 		fmt.Fprintf(a.stdout, "no jobs in %s/jobs\n", a.home)
 	} else {
 		tw := tabwriter.NewWriter(a.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "JOB\tSTAGE\tSTATUS\tPR\tUPDATED\tTITLE / REASON")
+		fmt.Fprintln(tw, "JOB\tSTAGE\tSTATUS\tRISK\tPR\tUPDATED\tTITLE / REASON")
 		for _, j := range jobs {
 			pr := "-"
 			if j.PR > 0 {
@@ -42,11 +42,15 @@ func (a *app) status(args []string) error {
 			if status == "" {
 				status = "planned"
 			}
+			level := "-"
+			if j.Risk != nil {
+				level = j.Risk.Level
+			}
 			text := truncate(j.Title, 60)
 			if j.Reason != "" {
 				text = truncate(j.Reason, 80)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Stage, status, pr, j.UpdatedAt.Local().Format("2006-01-02 15:04"), text)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Stage, status, level, pr, j.UpdatedAt.Local().Format("2006-01-02 15:04"), text)
 		}
 		tw.Flush()
 	}

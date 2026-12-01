@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Risk levels: each job is graded P0 (high), P1 (low) or P2 (none). The triage agent grades the change it plans
+  (`risk`, `riskReason`), issue labels, planned paths and size `L` can raise it, and before submit the diff raises
+  it again (tests and docs only: P2; production code: P1; security, data, schema, CI, build or dependency paths,
+  the profile's new `risk.highPaths`, or a large change: P0). The level never goes down.
+- `risk.confirm` maps levels to the checkpoints that need a person, `start` (before the claim, or the worktree when
+  none is posted) and `submit`; default P0 at both, P1 at submit, P2 at neither. A checkpoint only turns an `auto`
+  gate into `confirm`. Gates show the level and its reasons; the board, job detail and `status` show the level.
+
+### Changed
+
+- Jobs triaged before this version have no risk level and count as P0 until their diff is assessed, so with `claim`
+  set to `auto` such a job now waits at its claim.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

@@ -1,0 +1,137 @@
+package pipeline
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yintamaa/gh-assistant/internal/state"
+)
+
+// defaultRisk restores the shipped risk checkpoints, which newEnv turns off
+// so the other tests exercise the gates alone.
+const defaultRisk = `, "risk": {"confirm": {"P0": ["start", "submit"], "P1": ["submit"], "P2": []}}`
+
+func issueComments(e *env) int {
+	n := 0
+	for _, c := range e.readWorld().Calls {
+		if len(c) > 1 && c[0] == "issue" && c[1] == "comment" {
+			n++
+		}
+	}
+	return n
+}
+
+// Triage calls it P2, but the diff changes production code: P1, and with
+// the default checkpoints the PR waits for a person; the claim did not.
+func TestRiskP1WaitsBeforeSubmit(t *testing.T) {
+	e := newEnv(t, defaultRisk)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	if job.Risk == nil || job.Risk.Level != "P1" || job.Risk.DiffSHA == "" {
+		t.Fatalf("risk %+v", job.Risk)
+	}
+	reasons := strings.Join(job.Risk.Reasons, "; ")
+	if !strings.Contains(reasons, "the fake agent says P2") || !strings.Contains(reasons, "diff: production code in 1 file") {
+		t.Fatalf("reasons: %s", reasons)
+	}
+	if !strings.HasPrefix(g.Risk, "P1 (low risk)") || !strings.HasPrefix(g.Describe(), "Risk: P1 (low risk)") {
+		t.Fatalf("risk %q, describe %q", g.Risk, g.Describe())
+	}
+	if in := job.Intent("claim"); in == nil || in.State != state.IntentDone || len(e.readWorld().PRs) != 0 {
+		t.Fatalf("claim %+v, PRs %d", in, len(e.readWorld().PRs))
+	}
+	if err := e.eng.Approve(context.Background(), job, Approval{Stage: "submit", Token: g.Token()}); err != nil {
+		t.Fatal(err)
+	}
+	if job = e.reload(job); len(e.readWorld().PRs) != 1 || job.Stage != "babysit" {
+		t.Fatalf("after approval: stage %s, PRs %d", job.Stage, len(e.readWorld().PRs))
+	}
+}
+
+// A P0 issue waits before the claim: nothing is posted until a person agrees.
+func TestRiskP0WaitsBeforeTheClaim(t *testing.T) {
+	e := newEnv(t, defaultRisk)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P0"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "claim")
+	if g.Risk != "P0 (high risk) (triage agent: the fake agent says P0)" || issueComments(e) != 0 {
+		t.Fatalf("risk %q, comments %d", g.Risk, issueComments(e))
+	}
+}
+
+// Without a claim comment, start is the worktree: a P0 job waits before any
+// code is written.
+func TestRiskStartIsTheWorktreeWithoutAClaim(t *testing.T) {
+	e := newEnv(t, defaultRisk+`, "gates": {"claim": "off"}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P0"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "worktree")
+	if !strings.Contains(g.Summary, "start work on example/demo#1") || e.readAgents().ImplementCalls != 0 {
+		t.Fatalf("summary %q, implement calls %d", g.Summary, e.readAgents().ImplementCalls)
+	}
+}
+
+// The diff raises the level: P1 needs nobody here, but the branch touches
+// CI, which is P0.
+func TestRiskRisesFromTheDiff(t *testing.T) {
+	e := newEnv(t, `, "risk": {"confirm": {"P0": ["submit"], "P1": [], "P2": []}}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P1", ImplementFile: ".github/workflows/ci.yml"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	waitingGate(t, job, "submit")
+	if job.Risk.Level != "P0" || !strings.Contains(strings.Join(job.Risk.Reasons, "; "), ".github/workflows/ci.yml (CI)") {
+		t.Fatalf("risk %+v", job.Risk)
+	}
+}
+
+// The level never goes down: triage said P0, the diff is only P1.
+func TestRiskNeverDrops(t *testing.T) {
+	e := newEnv(t, `, "risk": {"confirm": {"P0": ["submit"], "P1": [], "P2": []}}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P0"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	waitingGate(t, job, "submit")
+	if job.Risk.Level != "P0" {
+		t.Fatalf("risk %+v", job.Risk)
+	}
+}
+
+// A job with no assessment (triaged before risk levels existed) counts as
+// P0 at start.
+func TestRiskUnknownCountsAsHigh(t *testing.T) {
+	e := newEnv(t, defaultRisk)
+	job := e.newJob()
+	job.Stage = "claim"
+	job.Title = "Bug in demo"
+	job.Triage = &state.Triage{Fit: true, Plan: "fix it", ETA: "1 day"}
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if g := waitingGate(t, job, "claim"); g.Risk != "" {
+		t.Fatalf("an unassessed job has no risk line: %q", g.Risk)
+	}
+}

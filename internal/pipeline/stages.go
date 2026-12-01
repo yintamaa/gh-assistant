@@ -19,6 +19,7 @@ import (
 	"github.com/yintamaa/gh-assistant/internal/ghx"
 	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/prompts"
+	"github.com/yintamaa/gh-assistant/internal/risk"
 	"github.com/yintamaa/gh-assistant/internal/scan"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
@@ -227,8 +228,78 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 		return discard("triage: %s", t.Reason)
 	}
 	job.Note(e.now(), "triage", "fit (%s): %s", t.Size, t.Reason)
+	a := triageRisk(t)
+	a = risk.Plan(a, is.Labels, t.Location, t.Size, jc.prof.RiskRules())
+	job.Risk = &state.Risk{Level: string(a.Level), Reasons: a.Reasons}
+	job.Note(e.now(), "triage", "%s: %s", risk.Label(a.Level), strings.Join(a.Reasons, "; "))
 	job.Stage = "claim"
 	return nil
+}
+
+// triageRisk is the triage agent's own grading; an answer without a valid
+// level counts as P0.
+func triageRisk(t state.Triage) risk.Assessment {
+	level := risk.Level(t.Risk)
+	if !risk.Valid(level) {
+		return risk.Assessment{Level: risk.High, Reasons: []string{"triage agent gave no valid risk level"}}
+	}
+	why := strings.TrimSpace(t.RiskReason)
+	if why == "" {
+		why = "no reason given"
+	}
+	return risk.Assessment{Level: level, Reasons: []string{"triage agent: " + why}}
+}
+
+// assessDiff raises the job's risk from the diff the branch would submit.
+// The level only goes up: a branch that turned out smaller than planned
+// keeps the level triage gave it.
+func (e *Engine) assessDiff(ctx context.Context, jc *jobCtx) error {
+	job := jc.job
+	if err := e.requireWorktree(ctx, jc); err != nil {
+		return err
+	}
+	head, err := jc.gh.HeadSHA(ctx, job.Worktree)
+	if err != nil {
+		return err
+	}
+	if job.Risk != nil && job.Risk.DiffSHA == head {
+		return nil
+	}
+	files, err := jc.gh.DiffStat(ctx, job.Worktree, "origin/"+jc.prof.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	d := risk.Diff(files, jc.prof.RiskRules())
+	prev := risk.Level("")
+	if job.Risk == nil {
+		job.Risk = &state.Risk{}
+	} else {
+		prev = risk.Level(job.Risk.Level)
+	}
+	level := risk.Max(prev, d.Level)
+	if level != prev || d.Level == level {
+		job.Risk.Reasons = appendNew(job.Risk.Reasons, d.Reasons...)
+	}
+	job.Risk.Level, job.Risk.DiffSHA = string(level), head
+	if level != prev {
+		job.Note(e.now(), "submit", "%s from the diff: %s", risk.Label(level), strings.Join(d.Reasons, "; "))
+	}
+	return nil
+}
+
+// appendNew appends the items not already in list.
+func appendNew(list []string, items ...string) []string {
+	have := map[string]bool{}
+	for _, s := range list {
+		have[s] = true
+	}
+	for _, s := range items {
+		if !have[s] {
+			list = append(list, s)
+			have[s] = true
+		}
+	}
+	return list
 }
 
 func (e *Engine) claimText(jc *jobCtx) (string, error) {

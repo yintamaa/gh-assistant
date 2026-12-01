@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/yintamaa/gh-assistant/internal/profiles"
+
+	"github.com/yintamaa/gh-assistant/internal/risk"
 )
 
 const demoProfile = `{"upstream":"example/demo","defaultBranch":"main"}`
@@ -191,5 +193,30 @@ func TestBudgetDefaultsAndValidation(t *testing.T) {
 	}
 	if _, err := Parse([]byte(`{"budget": {"perJobTokens": -1}}`)); err == nil || !strings.Contains(err.Error(), "budget") {
 		t.Fatalf("negative budget: %v", err)
+	}
+}
+
+func TestRiskConfirm(t *testing.T) {
+	l, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[risk.Level][2]bool{risk.High: {true, true}, risk.Low: {false, true}, risk.None: {false, false}, "": {true, true}}
+	for level, w := range want {
+		if got := [2]bool{l.RiskConfirm(level, CheckpointStart), l.RiskConfirm(level, CheckpointSubmit)}; got != w {
+			t.Errorf("default %q: start/submit = %v, want %v", level, got, w)
+		}
+	}
+	l, err = Parse([]byte(`{"risk":{"confirm":{"P1":[],"P2":["submit"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.RiskConfirm(risk.Low, CheckpointSubmit) || !l.RiskConfirm(risk.None, CheckpointSubmit) || !l.RiskConfirm(risk.High, CheckpointStart) {
+		t.Error("an explicit list replaces that level's default; other levels keep theirs")
+	}
+	for _, bad := range []string{`{"risk":{"confirm":{"P3":[]}}}`, `{"risk":{"confirm":{"P0":["claim"]}}}`} {
+		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "risk.confirm") {
+			t.Errorf("%s: %v", bad, err)
+		}
 	}
 }
