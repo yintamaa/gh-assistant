@@ -21,6 +21,7 @@ package risk
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -204,17 +205,23 @@ func Plan(a Assessment, labels, planned []string, size string, r Rules) Assessme
 }
 
 // cleanPlanned turns a triage location such as "internal/x/y.go:42 (func
-// Foo)" into a path.
+// Foo)" into a path. Only a line suffix and a " (...)" or " - ..."
+// description are removed: paths may contain spaces and parentheses, as in
+// "app/(admin)/auth/session.ts:42".
 func cleanPlanned(p string) string {
 	p = strings.TrimSpace(p)
-	if i := strings.IndexAny(p, " \t("); i >= 0 {
-		p = p[:i]
+	for _, sep := range []string{" (", " - ", " — ", "\t"} {
+		if i := strings.Index(p, sep); i >= 0 {
+			p = p[:i]
+		}
 	}
-	if i := strings.Index(p, ":"); i >= 0 {
-		p = p[:i]
-	}
-	return strings.TrimPrefix(strings.Trim(p, "`'\""), "./")
+	p = strings.Trim(strings.TrimSpace(p), "`'\"")
+	p = lineSuffix.ReplaceAllString(p, "")
+	return strings.TrimPrefix(p, "./")
 }
+
+// lineSuffix matches ":42", ":42-50", ":42:7" or "#L42" at the end.
+var lineSuffix = regexp.MustCompile(`(:\d+(-\d+)?(:\d+)?|#L\d+(-L?\d+)?)$`)
 
 var highLabels = []struct{ word, why string }{
 	{"security", "security"}, {"vulnerab", "security"}, {"cve", "security"},
@@ -269,7 +276,9 @@ func TestOrDoc(p string) bool {
 var buildFiles = map[string]string{
 	"go.mod": "dependencies", "go.sum": "dependencies", "package.json": "dependencies", "package-lock.json": "dependencies",
 	"yarn.lock": "dependencies", "pnpm-lock.yaml": "dependencies", "bun.lockb": "dependencies", "cargo.toml": "dependencies",
-	"cargo.lock": "dependencies", "pyproject.toml": "dependencies", "poetry.lock": "dependencies", "uv.lock": "dependencies",
+	"cargo.lock": "dependencies", "bun.lock": "dependencies", "codeowners": "review ownership",
+	"agents.md": "agent instructions", "claude.md": "agent instructions", "gemini.md": "agent instructions",
+	".cursorrules": "agent instructions", ".windsurfrules": "agent instructions", "pyproject.toml": "dependencies", "poetry.lock": "dependencies", "uv.lock": "dependencies",
 	"pipfile": "dependencies", "pipfile.lock": "dependencies", "gemfile": "dependencies", "gemfile.lock": "dependencies",
 	"pom.xml": "dependencies", "build.gradle": "dependencies", "build.gradle.kts": "dependencies", "settings.gradle": "dependencies",
 	"podfile": "dependencies", "podfile.lock": "dependencies", "package.swift": "dependencies", "package.resolved": "dependencies",

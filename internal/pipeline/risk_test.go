@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yintamaa/gh-assistant/internal/profiles"
 	"github.com/yintamaa/gh-assistant/internal/state"
 )
 
@@ -148,7 +149,9 @@ func TestRiskStartSurvivesAClaimTurnedBackOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitingGate(t, e.reload(job), "worktree")
-	e.eng.Cfg = newEnv(t, defaultRisk).cfg // claim back to auto
+	cfg := *e.cfg // claim back to auto
+	cfg.Config.Gates = map[string]string{"claim": "auto", "submit": "auto"}
+	e.eng.Cfg = &cfg
 	if err := e.eng.Run(context.Background(), e.reload(job)); err != nil {
 		t.Fatal(err)
 	}
@@ -188,5 +191,72 @@ func TestRiskRisesAfterMergingTheBase(t *testing.T) {
 	}
 	if refs := gitRun(t, e.root, "ls-remote", e.fork); strings.Contains(refs, job.Branch) {
 		t.Fatalf("pushed before approval: %s", refs)
+	}
+}
+
+// The user's own submit gate counts too: a P1 change approved there that
+// turns P0 after the merge is asked again, even though risk.confirm asks
+// for nothing.
+func TestRiskRiseAfterMergeHonoursTheSubmitGate(t *testing.T) {
+	e := newEnv(t, `, "gates": {"submit": "confirm"}, "risk": {"confirm": {"P0": [], "P1": [], "P2": []}}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P1", ImplementFile: "README.md"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	up := filepath.Join(e.root, "up-clone")
+	gitRun(t, e.root, "clone", "-q", filepath.Join(e.root, "upstream.git"), up)
+	if err := os.MkdirAll(filepath.Join(up, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, up, "mv", "README.md", ".github/README.md")
+	gitRun(t, up, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "move the readme")
+	gitRun(t, up, "push", "-q", "origin", "main")
+	if err := e.eng.Approve(context.Background(), job, Approval{Stage: "submit", Token: g.Token()}); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	ng := waitingGate(t, job, "submit")
+	if !strings.HasPrefix(ng.Risk, "P0") || ng.Token() == g.Token() {
+		t.Fatalf("gate risk %q (token changed: %v)", ng.Risk, ng.Token() != g.Token())
+	}
+	if refs := gitRun(t, e.root, "ls-remote", e.fork); strings.Contains(refs, job.Branch) {
+		t.Fatalf("pushed with the P1 approval: %s", refs)
+	}
+}
+
+// New reasons at the same level refresh the gate's risk line and its token,
+// and keep the text a person edited.
+func TestRiskReasonsRefreshTheGate(t *testing.T) {
+	e := newEnv(t, `, "risk": {"confirm": {"P0": ["submit"], "P1": ["submit"], "P2": []}}`)
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	job.Gate.Body, job.Gate.Edited = "Edited description.\n\nFixes #1", true
+	if err := e.eng.Store.Save(job, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// The profile now marks the changed file as high risk.
+	cfg := *e.cfg
+	cfg.Profiles = map[string]profiles.Profile{}
+	for id, p := range e.cfg.Profiles {
+		cfg.Profiles[id] = p
+	}
+	p := cfg.Profiles["demo"]
+	p.Risk = &profiles.Risk{HighPaths: []string{"fix.txt"}}
+	cfg.Profiles["demo"] = p
+	e.eng.Cfg = &cfg
+	if err := e.eng.Run(context.Background(), e.reload(job)); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	ng := waitingGate(t, job, "submit")
+	if ng.Token() == g.Token() || !strings.Contains(ng.Risk, "repository high-risk path fix.txt") || ng.Body != "Edited description.\n\nFixes #1" {
+		t.Fatalf("risk %q body %q", ng.Risk, ng.Body)
 	}
 }

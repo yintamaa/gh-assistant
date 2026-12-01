@@ -952,7 +952,10 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 		if err := e.assessDiff(ctx, jc, true); err != nil {
 			return err
 		}
-		if level := jobRisk(job); level != jc.riskAtGate && e.Cfg.RiskConfirm(level, config.CheckpointSubmit) {
+		// Asked again when the level rose and submit needs a person at all: by
+		// the risk checkpoint or by the user's own submit gate.
+		if level := jobRisk(job); level != jc.riskAtGate &&
+			(e.Cfg.RiskConfirm(level, config.CheckpointSubmit) || e.Cfg.GateFor("submit") == config.GateConfirm) {
 			job.Note(e.now(), "submit", "%s after merging %s; asking again before pushing", risk.Label(level), prof.DefaultBranch)
 			return errRiskRose
 		}

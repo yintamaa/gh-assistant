@@ -59,6 +59,9 @@ func TestDiffLevels(t *testing.T) {
 		{"author is not auth", []FileStat{{"web/src/author.ts", 3, 1}}, Low, "production code"},
 		{"a workflow named like a test", []FileStat{{".github/workflows/integration_test.yml", 2, 0}}, High, "CI"},
 		{"core test stays a test", []FileStat{{"server/internal/auth/x_test.go", 2, 0}}, None, "only tests"},
+		{"codeowners in docs", []FileStat{{"docs/CODEOWNERS", 1, 0}}, High, "review ownership"},
+		{"agent instructions", []FileStat{{"AGENTS.md", 3, 0}}, High, "agent instructions"},
+		{"bun text lockfile", []FileStat{{"bun.lock", 3, 3}}, High, "dependencies"},
 	}
 	for _, c := range cases {
 		a := Diff(c.files, r)
@@ -114,5 +117,24 @@ func TestPlanOnlyRaises(t *testing.T) {
 	high := Assessment{Level: High, Reasons: []string{"triage: changes the token format"}}
 	if got := Plan(high, nil, []string{"docs/x.md"}, "S", r); got.Level != High {
 		t.Error("a plan never lowers the level")
+	}
+}
+
+func TestCleanPlanned(t *testing.T) {
+	cases := map[string]string{
+		"internal/x/y.go:42 (func Foo)":  "internal/x/y.go",
+		"app/(admin)/auth/session.ts:42": "app/(admin)/auth/session.ts",
+		"`My App/go.mod`":                "My App/go.mod",
+		"./cmd/main.go:10-20":            "cmd/main.go",
+		"web/src/a.ts#L5 - the handler":  "web/src/a.ts",
+		"server/x.go:12:3":               "server/x.go",
+	}
+	for in, want := range cases {
+		if got := cleanPlanned(in); got != want {
+			t.Errorf("cleanPlanned(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Plan(Assessment{Level: None}, nil, []string{"app/(admin)/auth/session.ts:42"}, "S", Rules{}); got.Level != High {
+		t.Errorf("a planned auth path with parentheses: %s %v", got.Level, got.Reasons)
 	}
 }

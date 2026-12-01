@@ -426,6 +426,14 @@ func (e *Engine) riskCheckpoint(jc *jobCtx, stage string) string {
 	return ""
 }
 
+// gateRisk is the risk line a gate shows: the level and its reasons.
+func gateRisk(job *state.Job, stage string) string {
+	if job.Risk == nil || stage == "babysit" {
+		return ""
+	}
+	return fmt.Sprintf("%s (%s)", risk.Label(jobRisk(job)), strings.Join(job.Risk.Reasons, "; "))
+}
+
 // jobRisk is the job's assessed level; "" (not assessed) counts as P0.
 func jobRisk(job *state.Job) risk.Level {
 	if job.Risk == nil {
@@ -466,8 +474,12 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 	// What the text is prepared against: where it goes and how the branch
 	// gets there. A change to any of it prepares the gate again.
 	context := strings.Join([]string{job.Upstream, job.Branch, jc.prof.DefaultBranch, jc.prof.ForkRemote, jc.prof.ForkURL(e.Identity.Login),
-		jc.prof.Update, fmt.Sprint(jc.prof.ForcePush), string(jobRisk(job))}, "|")
+		jc.prof.Update, fmt.Sprint(jc.prof.ForcePush)}, "|")
 	if g := job.Gate; g != nil && g.Stage == stage && (g.Context == context || g.Kind == state.GatePRComment) {
+		// The risk shown moves with the job (level or reasons): updating it
+		// changes the token, so an approval of the old text cannot release
+		// it, while edits to the text are kept.
+		g.Risk = gateRisk(job, stage)
 		e.lockUnknownWrite(job, g)
 		return nil
 	}
@@ -512,9 +524,7 @@ func (e *Engine) prepareGate(ctx context.Context, jc *jobCtx, stage string) erro
 	case "babysit":
 		g.Summary = "check CI, conflicts and review comments on " + job.PRURL + " and act on them (may push fixes; a plain reply is shown for approval first)"
 	}
-	if job.Risk != nil && stage != "babysit" {
-		g.Risk = fmt.Sprintf("%s (%s)", risk.Label(jobRisk(job)), strings.Join(job.Risk.Reasons, "; "))
-	}
+	g.Risk = gateRisk(job, stage)
 	e.lockUnknownWrite(job, g)
 	job.Gate = g
 	return nil

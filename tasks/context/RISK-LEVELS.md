@@ -17,8 +17,10 @@
 - 检查点只有 `start`（第一次代表用户发言或写代码之前）和 `submit`，且只把 `auto` 收紧为 `confirm`，
   不放宽 `gates`。理由：`gates` 是用户明确设定的下限，风险只能更保守。
 - 默认 `P0: [start, submit]`、`P1: [submit]`、`P2: []`；未定级的 Job 按 P0。
-- 风险说明放在闸门的独立字段 `Gate.Risk`，不拼进 `Summary`（避免控制台句式“The submit stage will Risk: …”）；
-  `Gate.Token` 包含它，闸门上下文包含等级，等级变化会重新准备闸门，旧批准失效。
+- 风险说明放在闸门的独立字段 `Gate.Risk`，不拼进 `Summary`（避免控制台句式“The submit stage will Risk: …”）。
+  `Gate.Token` 包含它；复用闸门时按 Job 当前风险刷新这一行，旧批准失效、已编辑文本保留。等级不放进闸门上下文，
+  否则等级一变就整体重新准备闸门，要再调一次 agent 重写 PR 描述并丢掉编辑。
+- submit 合并基线后、推送前严格重判一次；等级升高且 submit 需要人（`risk.confirm` 或 `gates.submit`）则重新询问。
 
 ## 待确认与风险
 
@@ -34,5 +36,7 @@
 
 ## 推进日志
 
+- 2026-12-01：codex review 两轮共 13 条，全部核实成立并修复（合并后重判、重命名两端路径、CI/CODEOWNERS/agent 指令文件不算测试或文档、
+  start 按 Job 是否真发过认领判断、diff 不缓存、submit off 时不评估、Contest.java 误判、bun.lock、计划路径含括号、闸门风险行刷新）。
 - 2026-12-01：完成实现与文档（中英文设计文档、README、CHANGELOG），在独立 worktree 分支 `feat/risk-levels` 上开发，
   避开主工作区另一会话未提交的 `WatchJobsPerRepo` 改动。
