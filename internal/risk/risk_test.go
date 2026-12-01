@@ -25,7 +25,8 @@ func TestMaxAndAtLeast(t *testing.T) {
 func TestTestOrDoc(t *testing.T) {
 	yes := []string{"internal/x/x_test.go", "web/src/a.test.tsx", "web/src/a.spec.ts", "tests/unit/foo.py", "pkg/test_util.py",
 		"server/testdata/golden.json", "docs/design.md", "README.md", "a/b/__snapshots__/x.snap", "app/FooTests.swift", "x/y.golden"}
-	no := []string{"internal/x/x.go", "web/src/testing.ts", "cmd/main.go", "contest/app.go", "Makefile", "src/latest.ts"}
+	no := []string{"internal/x/x.go", "web/src/testing.ts", "cmd/main.go", "contest/app.go", "Makefile", "src/latest.ts",
+		"src/main/java/Contest.java", ".github/workflows/integration_test.yml", "tests/requirements.txt", "docs/Dockerfile"}
 	for _, p := range yes {
 		if !TestOrDoc(p) {
 			t.Errorf("TestOrDoc(%q) = false", p)
@@ -56,6 +57,8 @@ func TestDiffLevels(t *testing.T) {
 		{"large", []FileStat{{"a/a.go", 300, 150}}, High, "large change"},
 		{"many files", manyFiles(16), High, "large change"},
 		{"author is not auth", []FileStat{{"web/src/author.ts", 3, 1}}, Low, "production code"},
+		{"a workflow named like a test", []FileStat{{".github/workflows/integration_test.yml", 2, 0}}, High, "CI"},
+		{"core test stays a test", []FileStat{{"server/internal/auth/x_test.go", 2, 0}}, None, "only tests"},
 	}
 	for _, c := range cases {
 		a := Diff(c.files, r)

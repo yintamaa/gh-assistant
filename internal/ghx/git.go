@@ -209,9 +209,10 @@ func (c *Client) Diff(ctx context.Context, dir, base string) (string, error) {
 }
 
 // DiffStat lists the files HEAD changes against base (merge-base form) with
-// the lines added and deleted; binary files count as zero lines.
+// the lines added and deleted; binary files count as zero lines. Renames
+// are listed as a deletion and an addition, so both paths are graded.
 func (c *Client) DiffStat(ctx context.Context, dir, base string) ([]risk.FileStat, error) {
-	out, err := c.git(ctx, dir, "diff", "--numstat", "-z", base+"...HEAD")
+	out, err := c.git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", base+"...HEAD")
 	if err != nil {
 		return nil, err
 	}

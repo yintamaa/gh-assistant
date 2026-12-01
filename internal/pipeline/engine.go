@@ -127,7 +127,14 @@ type jobCtx struct {
 	checkout string
 	// issue caches the issue title and body for prompts (third-party text).
 	issue *prompts.Issue
+	// riskAtGate is the job's risk level when the running stage passed its
+	// gate; a stage that finds a higher level asks again (errRiskRose).
+	riskAtGate risk.Level
 }
+
+// errRiskRose: the stage found the job riskier than when it passed its gate,
+// at a level that needs a person; the gate is asked again.
+var errRiskRose = errors.New("risk rose since the gate")
 
 func (e *Engine) policy(prof profiles.Profile, writes bool) ghx.Policy {
 	return ghx.Policy{
@@ -225,9 +232,9 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 		if stage == "claim" && jc.prof.Claim.Mode == profiles.ClaimNone {
 			gate = config.GateAuto // nothing will be posted
 		}
-		if stage == "submit" {
+		if stage == "submit" && gate != config.GateOff {
 			// What would be submitted decides the risk, whatever the plan said.
-			if err := e.assessDiff(ctx, jc); err != nil {
+			if err := e.assessDiff(ctx, jc, false); err != nil {
 				return e.settle(job, stage, err)
 			}
 		}
@@ -278,7 +285,16 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 			}
 		}
 		e.printf("%s: %s", job.ID, stage)
+		jc.riskAtGate = jobRisk(job)
 		err := e.runStage(ctx, jc, stage)
+		if errors.Is(err, errRiskRose) {
+			// The merged branch is riskier than what the gate showed: go round
+			// again, so the gate is prepared for the new level and asked anew.
+			if err := e.save(job); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return e.settle(job, stage, err)
 		}
@@ -392,10 +408,18 @@ func (e *Engine) requireWorktree(ctx context.Context, jc *jobCtx) error {
 // first stage that speaks for the user or writes code: the claim when one
 // is posted, otherwise the worktree.
 func (e *Engine) riskCheckpoint(jc *jobCtx, stage string) string {
-	claimPosted := jc.prof.Claim.Mode != profiles.ClaimNone && e.Cfg.GateFor("claim") != config.GateOff
 	switch {
-	case stage == "claim" && claimPosted, stage == "worktree" && !claimPosted:
-		return config.CheckpointStart
+	case stage == "claim":
+		// The claim is the start when one will be posted now.
+		if jc.prof.Claim.Mode != profiles.ClaimNone && e.Cfg.GateFor("claim") != config.GateOff {
+			return config.CheckpointStart
+		}
+	case stage == "worktree":
+		// Otherwise the worktree is: decided by what this job did, not by the
+		// config now, which may have changed since the claim stage passed.
+		if in := jc.job.Intent("claim"); in == nil || in.State != state.IntentDone {
+			return config.CheckpointStart
+		}
 	case stage == "submit":
 		return config.CheckpointSubmit
 	}

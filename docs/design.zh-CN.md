@@ -93,11 +93,11 @@ agent 调用按角色池的顺序进行；失败或额度不足时换下一个�
 等级判定两次，只升不降：
 
 1. **triage 时。** triage agent 按它要做的改动定级（`risk`、`riskReason`），拿不准时要求选更高的等级。之后由确定性信号上调：issue 标签涉及安全、漏洞或 CVE、破坏性变更、迁移、数据丢失或隐私；计划修改的路径（`location`）属于高危；规模为 `L`。计划只改测试还不能证明什么，所以不会让等级下降。agent 没有给出有效等级时按 P0 处理。
-2. **submit 前按 diff 判定**（`git diff --numstat origin/<默认分支>...HEAD`）：只改测试和文档为 P2，改了生产代码为 P1，碰到高危路径、或测试与文档以外改动超过 400 行或 15 个文件为 P0。以实际要提交的内容为准，不看计划：计划“只改测试”却改了生产代码，就是 P1。
+2. **submit 前按 diff 判定**（`git diff --numstat --no-renames origin/<默认分支>...HEAD`，重命名的新旧两个路径都参与判定）：只改测试和文档为 P2，改了生产代码为 P1，碰到高危路径、或测试与文档以外改动超过 400 行或 15 个文件为 P0。以实际要提交的内容为准，不看计划：计划“只改测试”却改了生产代码，就是 P1。submit 合并默认分支之后、推送之前会再判定一次，因为无冲突的合并也可能把改动带到别的路径；等级若升到需要人工确认的级别，会重新准备闸门并再次询问。这第二次判定必须成功；闸门前的那次判定在 diff 还读不到时（默认分支改了但还没拉取）保留当前等级。
 
-测试和文档按路径识别：`test`、`tests`、`__tests__`、`testdata`、`fixtures`、`docs` 等目录；`*_test.*`、`*.test.*`、`*.spec.*`、`test_*.py` 等文件名；`.md`、`.rst`、`.golden`、`.snap` 等扩展名。高危路径包括 CI 和构建文件（`.github/`、`Makefile`、`Dockerfile`）、依赖清单和锁文件、schema 文件（`.sql`、`.proto`、`.graphql`）、密钥材料，路径中含 `auth`、`security`、`crypto`、`secret`、`credential`、`permission`、`migration`、`schema`、`billing`、`payment` 等词，以及 profile 的 `risk.highPaths`（对完整路径或文件名做 glob 匹配，或以 `/` 结尾的目录前缀）。测试文件永远不算高危，即使位于 `auth/` 下。
+测试和文档按路径识别：`test`、`tests`、`__tests__`、`testdata`、`fixtures`、`docs` 等目录；`*_test.*`、`*.test.*`、`*.spec.*`、`test_*.py` 等文件名；`.md`、`.rst`、`.golden`、`.snap` 等扩展名。高危路径包括 CI 和构建文件（`.github/`、`Makefile`、`Dockerfile`）、依赖清单和锁文件、schema 文件（`.sql`、`.proto`、`.graphql`）、密钥材料，路径中含 `auth`、`security`、`crypto`、`secret`、`credential`、`permission`、`migration`、`schema`、`billing`、`payment` 等词，以及 profile 的 `risk.highPaths`（对完整路径或文件名做 glob 匹配，或以 `/` 结尾的目录前缀）。测试文件永远不算高危，即使位于 `auth/` 或 `risk.highPaths` 列出的目录下；CI、构建和依赖文件无论怎么命名都不算测试（`.github/workflows/integration_test.yml` 属于 CI）。
 
-**检查点。** 等级可以在两个检查点要求人工确认：`start`，Job 第一次代表用户发言或开始写代码之前（要发认领评论时是 claim，否则是 worktree）；`submit`，推送和开 PR 之前。`risk.confirm` 把等级映射到检查点，默认 `{"P0": ["start", "submit"], "P1": ["submit"], "P2": []}`，没写的等级保留默认值。检查点只会收紧闸门（auto 变成 confirm，confirm 和 off 不变），所以 `gates` 始终是下限，风险不会放宽它。还没有定级的 Job（在有风险等级之前就做完 triage 的）在 diff 定级前按 P0 处理。闸门在要批准的内容上方显示等级和理由；闸门的上下文包含等级，所以针对较低等级准备的闸门不会因一次批准而放行。看板、作业详情和 `status` 都会显示等级。
+**检查点。** 等级可以在两个检查点要求人工确认：`start`，Job 第一次代表用户发言或开始写代码之前（要发认领评论时是 claim，否则是 worktree，除非这个 Job 确实已经发过认领评论）；`submit`，推送和开 PR 之前。`risk.confirm` 把等级映射到检查点，默认 `{"P0": ["start", "submit"], "P1": ["submit"], "P2": []}`，没写的等级保留默认值。检查点只会收紧闸门（auto 变成 confirm，confirm 和 off 不变），所以 `gates` 始终是下限，风险不会放宽它。还没有定级的 Job（在有风险等级之前就做完 triage 的）在 diff 定级前按 P0 处理。闸门在要批准的内容上方显示等级和理由；闸门的上下文包含等级，所以针对较低等级准备的闸门不会因一次批准而放行。看板、作业详情和 `status` 都会显示等级。
 
 尚未覆盖：babysit 阶段的修复在推送前会评审，但不会重新定级。
 

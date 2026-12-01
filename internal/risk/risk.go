@@ -233,8 +233,14 @@ func highLabel(label string) string {
 }
 
 // TestOrDoc reports whether a path is a test, test data or documentation.
+// Files a system runs as configuration (CI workflows, build and dependency
+// files) are never tests, whatever they are named.
 func TestOrDoc(p string) bool {
+	orig := path.Base(strings.TrimPrefix(p, "./"))
 	p = strings.ToLower(strings.TrimPrefix(p, "./"))
+	if executedConfig(p) != "" {
+		return false
+	}
 	base := path.Base(p)
 	for _, seg := range strings.Split(path.Dir(p), "/") {
 		switch seg {
@@ -243,11 +249,14 @@ func TestOrDoc(p string) bool {
 		}
 	}
 	stem := strings.TrimSuffix(base, path.Ext(base))
+	// JVM and Swift test classes are named FooTest or FooTests: matched on the
+	// original case, so Contest.java is not a test.
+	origStem := strings.TrimSuffix(orig, path.Ext(orig))
+	jvm := strings.HasSuffix(base, ".java") || strings.HasSuffix(base, ".kt") || strings.HasSuffix(base, ".swift")
 	switch {
 	case strings.HasSuffix(stem, "_test"), strings.HasSuffix(stem, ".test"), strings.HasSuffix(stem, ".spec"),
 		strings.HasSuffix(stem, "_spec"), strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py"),
-		strings.HasSuffix(stem, "test") && (strings.HasSuffix(base, ".java") || strings.HasSuffix(base, ".kt") || strings.HasSuffix(base, ".swift")),
-		strings.HasSuffix(stem, "tests") && (strings.HasSuffix(base, ".java") || strings.HasSuffix(base, ".kt") || strings.HasSuffix(base, ".swift")):
+		jvm && (strings.HasSuffix(origStem, "Test") || strings.HasSuffix(origStem, "Tests")):
 		return true
 	}
 	switch path.Ext(base) {
@@ -265,6 +274,21 @@ var buildFiles = map[string]string{
 	"pom.xml": "dependencies", "build.gradle": "dependencies", "build.gradle.kts": "dependencies", "settings.gradle": "dependencies",
 	"podfile": "dependencies", "podfile.lock": "dependencies", "package.swift": "dependencies", "package.resolved": "dependencies",
 	"makefile": "build", "dockerfile": "build", "justfile": "build", ".gitlab-ci.yml": "CI", ".travis.yml": "CI",
+}
+
+// executedConfig says why a lower-case path is configuration a system runs
+// (CI, build, dependencies), or "".
+func executedConfig(lower string) string {
+	base := path.Base(lower)
+	switch {
+	case strings.HasPrefix(lower, ".github/"), strings.HasPrefix(lower, ".circleci/"), strings.HasPrefix(lower, ".buildkite/"):
+		return "CI"
+	case strings.HasPrefix(base, "dockerfile"), strings.HasSuffix(base, ".dockerfile"), strings.HasPrefix(base, ".goreleaser"):
+		return "build"
+	case strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt"):
+		return "dependencies"
+	}
+	return buildFiles[base]
 }
 
 var highWords = map[string]string{
@@ -295,15 +319,7 @@ func (r Rules) highPath(p string) string {
 	}
 	lower := strings.ToLower(p)
 	base := path.Base(lower)
-	switch {
-	case strings.HasPrefix(lower, ".github/"), strings.HasPrefix(lower, ".circleci/"), strings.HasPrefix(lower, ".buildkite/"):
-		return "CI"
-	case strings.HasPrefix(base, "dockerfile"), strings.HasSuffix(base, ".dockerfile"), strings.HasPrefix(base, ".goreleaser"):
-		return "build"
-	case strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt"):
-		return "dependencies"
-	}
-	if why, ok := buildFiles[base]; ok {
+	if why := executedConfig(lower); why != "" {
 		return why
 	}
 	switch path.Ext(base) {

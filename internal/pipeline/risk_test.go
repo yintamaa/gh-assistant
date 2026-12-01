@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +135,58 @@ func TestRiskUnknownCountsAsHigh(t *testing.T) {
 	job = e.reload(job)
 	if g := waitingGate(t, job, "claim"); g.Risk != "" {
 		t.Fatalf("an unassessed job has no risk line: %q", g.Risk)
+	}
+}
+
+// Start at the worktree is decided by what the job did: turning the claim
+// back on while a P0 job waits there does not count as a posted claim.
+func TestRiskStartSurvivesAClaimTurnedBackOn(t *testing.T) {
+	e := newEnv(t, defaultRisk+`, "gates": {"claim": "off"}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P0"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	waitingGate(t, e.reload(job), "worktree")
+	e.eng.Cfg = newEnv(t, defaultRisk).cfg // claim back to auto
+	if err := e.eng.Run(context.Background(), e.reload(job)); err != nil {
+		t.Fatal(err)
+	}
+	waitingGate(t, e.reload(job), "worktree")
+	if n := e.readAgents().ImplementCalls; n != 0 {
+		t.Fatalf("work started without approval: implement calls %d", n)
+	}
+}
+
+// Merging the base branch can move the change into a high-risk path (a file
+// renamed upstream): the merged branch is graded again and nothing is pushed
+// until a person agrees.
+func TestRiskRisesAfterMergingTheBase(t *testing.T) {
+	e := newEnv(t, `, "risk": {"confirm": {"P0": ["submit"], "P1": [], "P2": []}}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P1", ImplementFile: "README.md"})
+	job := e.newJob()
+	e.eng.Until = "review"
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	up := filepath.Join(e.root, "up-clone")
+	gitRun(t, e.root, "clone", "-q", filepath.Join(e.root, "upstream.git"), up)
+	if err := os.MkdirAll(filepath.Join(up, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, up, "mv", "README.md", ".github/README.md")
+	gitRun(t, up, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "move the readme")
+	gitRun(t, up, "push", "-q", "origin", "main")
+	e.eng.Until = ""
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	if job.Risk.Level != "P0" || !strings.HasPrefix(g.Risk, "P0") || !strings.Contains(g.Risk, ".github/README.md (CI)") {
+		t.Fatalf("risk %+v, gate risk %q", job.Risk, g.Risk)
+	}
+	if refs := gitRun(t, e.root, "ls-remote", e.fork); strings.Contains(refs, job.Branch) {
+		t.Fatalf("pushed before approval: %s", refs)
 	}
 }

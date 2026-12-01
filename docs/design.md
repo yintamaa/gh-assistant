@@ -164,9 +164,13 @@ The level is assessed twice and only ever goes up:
    vulnerability or CVE, a breaking change, a migration, data loss or privacy; a planned path (`location`) that is
    high risk; size `L`. A planned test-only change proves nothing yet, so it never lowers the level. An answer
    without a valid level counts as P0.
-2. **Before submit, from the diff** (`git diff --numstat origin/<default>...HEAD`): only tests and docs is P2,
-   production code is P1, a high-risk path or more than 400 changed lines or 15 files outside tests and docs is P0.
-   What would be submitted decides, whatever the plan said: a "test-only" plan that changed production code is P1.
+2. **Before submit, from the diff** (`git diff --numstat --no-renames origin/<default>...HEAD`, so a rename is
+   graded on both paths): only tests and docs is P2, production code is P1, a high-risk path or more than 400 changed
+   lines or 15 files outside tests and docs is P0. What would be submitted decides, whatever the plan said: a
+   "test-only" plan that changed production code is P1. The diff is graded again after submit merges the base branch
+   and before it pushes, since a clean merge can carry the change into another path; if the level rose to one that
+   needs a person, the gate is prepared again and asked anew. That second grading must succeed; the one before the
+   gate keeps the current level when the diff cannot be read yet (a default branch changed but not fetched).
 
 Tests and docs are recognized by path: directories such as `test`, `tests`, `__tests__`, `testdata`, `fixtures`,
 `docs`; names such as `*_test.*`, `*.test.*`, `*.spec.*`, `test_*.py`; extensions `.md`, `.rst`, `.golden`, `.snap`.
@@ -174,10 +178,12 @@ High-risk paths are CI and build files (`.github/`, `Makefile`, `Dockerfile`), d
 schema files (`.sql`, `.proto`, `.graphql`), key material, path words such as `auth`, `security`, `crypto`,
 `secret`, `credential`, `permission`, `migration`, `schema`, `billing`, `payment`, and the profile's
 `risk.highPaths` (a glob against the path or its base name, or a directory prefix ending in `/`). A test file is
-never high risk, even under `auth/`.
+never high risk, even under `auth/` or a `risk.highPaths` directory; CI, build and dependency files are never tests,
+whatever they are named (`.github/workflows/integration_test.yml` is CI).
 
 **Checkpoints.** A level can require a person at two checkpoints: `start`, before the job first speaks for the user
-or writes code (the claim when one is posted; otherwise the worktree), and `submit`, before the push and the PR.
+or writes code (the claim when one is posted; otherwise the worktree, unless this job's claim was actually posted),
+and `submit`, before the push and the PR.
 `risk.confirm` maps levels to checkpoints; the default is `{"P0": ["start", "submit"], "P1": ["submit"], "P2": []}`,
 and a level left out keeps its default. A checkpoint only tightens a gate (auto becomes confirm; confirm and off are
 left alone), so `gates` stay the floor and risk cannot loosen them. A job without an assessment (triaged before risk
