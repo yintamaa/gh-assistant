@@ -212,7 +212,8 @@ func (c *Client) Diff(ctx context.Context, dir, base string) (string, error) {
 // the lines added and deleted; binary files count as zero lines. Renames
 // are listed as a deletion and an addition, so both paths are graded.
 func (c *Client) DiffStat(ctx context.Context, dir, base string) ([]risk.FileStat, error) {
-	out, err := c.git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", base+"...HEAD")
+	// Submodule pointer changes count whatever diff.ignoreSubmodules says.
+	out, err := c.git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", "--ignore-submodules=none", base+"...HEAD")
 	if err != nil {
 		return nil, err
 	}

@@ -231,6 +231,11 @@ func (e *Engine) triage(ctx context.Context, jc *jobCtx) error {
 	job.Note(e.now(), "triage", "fit (%s): %s", t.Size, t.Reason)
 	a := triageRisk(t)
 	a = risk.Plan(a, is.Labels, t.Location, t.Size, jc.prof.RiskRules())
+	if len(is.Labels) >= ghx.MaxIssueLabels {
+		// The issue query reads a page of labels: a security or breaking label
+		// may be among the rest.
+		a.Raise(risk.High, fmt.Sprintf("issue has %d or more labels and not all were read", ghx.MaxIssueLabels))
+	}
 	job.Risk = &state.Risk{Level: string(a.Level), Reasons: a.Reasons}
 	job.Note(e.now(), "triage", "%s: %s", risk.Label(a.Level), strings.Join(a.Reasons, "; "))
 	job.Stage = "claim"
@@ -954,7 +959,7 @@ func (e *Engine) submit(ctx context.Context, jc *jobCtx) error {
 		}
 		// Asked again when the level rose and submit needs a person at all: by
 		// the risk checkpoint or by the user's own submit gate.
-		if level := jobRisk(job); level != jc.riskAtGate &&
+		if level := jobRisk(job); gateRisk(job, "submit") != jc.riskLineAtGate &&
 			(e.Cfg.RiskConfirm(level, config.CheckpointSubmit) || e.Cfg.GateFor("submit") == config.GateConfirm) {
 			job.Note(e.now(), "submit", "%s after merging %s; asking again before pushing", risk.Label(level), prof.DefaultBranch)
 			return errRiskRose

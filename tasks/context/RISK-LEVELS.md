@@ -32,7 +32,7 @@
 - babysit 阶段 agent 推送的修复会评审但不会重新定级（已写入设计文档“尚未覆盖”）。
 - 内置高危路径词表（auth、schema、migration 等）可能误报，例如 agent 输出 JSON schema 的 `schema.go`；
   误报只会多一次确认，不会漏放。
-- 推送与合并方式待用户确认。
+- 用户 2026-12-01 确认新界定并要求提交到远端：已推送分支并开 PR，合并待用户决定。
 
 ## 验证记录
 
@@ -41,6 +41,8 @@
 
 ## 推进日志
 
+- 2026-12-01：按开源贡献重新界定等级后跑第三轮 codex review，5 条全部成立并修复（合并后比较完整风险说明、CONTRIBUTING.md 与
+  AGENTS.override.md、`risk.highPaths` 优先于文档规则、`--ignore-submodules=none`、标签读满 30 个按 P0）。之后不再追加 review 轮次。
 - 2026-12-01：codex review 两轮共 13 条，全部核实成立并修复（合并后重判、重命名两端路径、CI/CODEOWNERS/agent 指令文件不算测试或文档、
   start 按 Job 是否真发过认领判断、diff 不缓存、submit off 时不评估、Contest.java 误判、bun.lock、计划路径含括号、闸门风险行刷新）。
 - 2026-12-01：完成实现与文档（中英文设计文档、README、CHANGELOG），在独立 worktree 分支 `feat/risk-levels` 上开发，

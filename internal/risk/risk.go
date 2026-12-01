@@ -96,6 +96,9 @@ type Assessment struct {
 	Reasons []string
 }
 
+// Raise moves a to at least l, recording why.
+func (a *Assessment) Raise(l Level, why string) { a.raise(l, why) }
+
 // raise moves a to at least l, recording why when it changes the level or
 // adds a P0 reason.
 func (a *Assessment) raise(l Level, why string) {
@@ -153,7 +156,7 @@ func Diff(files []FileStat, r Rules) Assessment {
 	lines, code := 0, 0
 	var high []string
 	for _, f := range files {
-		if TestOrDoc(f.Path) {
+		if r.skipped(f.Path) {
 			continue
 		}
 		code++
@@ -194,7 +197,7 @@ func Plan(a Assessment, labels, planned []string, size string, r Rules) Assessme
 	n := 0
 	for _, p := range planned {
 		p = cleanPlanned(p)
-		if p == "" || TestOrDoc(p) {
+		if p == "" || r.skipped(p) {
 			continue
 		}
 		if why := r.highPath(p); why != "" {
@@ -245,9 +248,13 @@ func highLabel(label string) string {
 }
 
 // TestOrDoc reports whether a path is a test, test data or documentation.
-// Files a system runs as configuration (CI workflows, build and dependency
-// files) are never tests, whatever they are named.
-func TestOrDoc(p string) bool {
+// Files a system runs or reads as rules (CI workflows, build and dependency
+// files, CODEOWNERS, contribution rules, agent instructions) are neither,
+// whatever they are named.
+func TestOrDoc(p string) bool { return isTest(p) || isDoc(p) }
+
+// isTest reports whether a path is a test or test data.
+func isTest(p string) bool {
 	orig := path.Base(strings.TrimPrefix(p, "./"))
 	p = strings.ToLower(strings.TrimPrefix(p, "./"))
 	if executedConfig(p) != "" {
@@ -256,7 +263,7 @@ func TestOrDoc(p string) bool {
 	base := path.Base(p)
 	for _, seg := range strings.Split(path.Dir(p), "/") {
 		switch seg {
-		case "test", "tests", "__tests__", "testdata", "fixtures", "__fixtures__", "__snapshots__", "spec", "docs", "doc":
+		case "test", "tests", "__tests__", "testdata", "fixtures", "__fixtures__", "__snapshots__", "spec":
 			return true
 		}
 	}
@@ -272,17 +279,42 @@ func TestOrDoc(p string) bool {
 		return true
 	}
 	switch path.Ext(base) {
-	case ".md", ".mdx", ".rst", ".adoc", ".golden", ".snap":
+	case ".golden", ".snap":
 		return true
 	}
 	return false
+}
+
+// isDoc reports whether a path is documentation.
+func isDoc(p string) bool {
+	p = strings.ToLower(strings.TrimPrefix(p, "./"))
+	if executedConfig(p) != "" {
+		return false
+	}
+	for _, seg := range strings.Split(path.Dir(p), "/") {
+		if seg == "docs" || seg == "doc" {
+			return true
+		}
+	}
+	switch path.Ext(p) {
+	case ".md", ".mdx", ".rst", ".adoc":
+		return true
+	}
+	return false
+}
+
+// skipped reports whether a path does not count as the project's code: a
+// test always, a doc unless the repository lists it as high risk.
+func (r Rules) skipped(p string) bool {
+	return isTest(p) || isDoc(p) && r.repoHigh(p) == ""
 }
 
 var buildFiles = map[string]string{
 	"go.mod": "dependencies", "go.sum": "dependencies", "package.json": "dependencies", "package-lock.json": "dependencies",
 	"yarn.lock": "dependencies", "pnpm-lock.yaml": "dependencies", "bun.lockb": "dependencies", "cargo.toml": "dependencies",
 	"cargo.lock": "dependencies", "bun.lock": "dependencies", "codeowners": "review ownership",
-	"agents.md": "agent instructions", "claude.md": "agent instructions", "gemini.md": "agent instructions",
+	"agents.md": "agent instructions", "agents.override.md": "agent instructions", "claude.md": "agent instructions",
+	"gemini.md": "agent instructions", "contributing.md": "contribution rules",
 	".cursorrules": "agent instructions", ".windsurfrules": "agent instructions", "pyproject.toml": "dependencies", "poetry.lock": "dependencies", "uv.lock": "dependencies",
 	"pipfile": "dependencies", "pipfile.lock": "dependencies", "gemfile": "dependencies", "gemfile.lock": "dependencies",
 	"pom.xml": "dependencies", "build.gradle": "dependencies", "build.gradle.kts": "dependencies", "settings.gradle": "dependencies",
@@ -316,6 +348,14 @@ var highWords = map[string]string{
 
 // highPath says why a path is high risk, or "".
 func (r Rules) highPath(p string) string {
+	if why := r.repoHigh(p); why != "" {
+		return why
+	}
+	return builtinHigh(p)
+}
+
+// repoHigh says why the repository's rules make a path high risk, or "".
+func (r Rules) repoHigh(p string) string {
 	p = strings.TrimPrefix(p, "./")
 	for _, pat := range r.HighPaths {
 		if strings.HasSuffix(pat, "/") {
@@ -331,7 +371,12 @@ func (r Rules) highPath(p string) string {
 			return "repository high-risk path " + pat
 		}
 	}
-	lower := strings.ToLower(p)
+	return ""
+}
+
+// builtinHigh says why a path is high risk by the built-in rules, or "".
+func builtinHigh(p string) string {
+	lower := strings.ToLower(strings.TrimPrefix(p, "./"))
 	base := path.Base(lower)
 	if why := executedConfig(lower); why != "" {
 		return why

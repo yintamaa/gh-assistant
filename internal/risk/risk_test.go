@@ -138,3 +138,18 @@ func TestCleanPlanned(t *testing.T) {
 		t.Errorf("a planned auth path with parentheses: %s %v", got.Level, got.Reasons)
 	}
 }
+
+func TestRepositoryPathsBeatDocsButNotTests(t *testing.T) {
+	r := Rules{HighPaths: []string{"docs/site/src/", "server/core/"}}
+	if a := Diff([]FileStat{{"docs/site/src/router.ts", 3, 1}}, r); a.Level != High {
+		t.Errorf("a listed path under docs/: %s %v", a.Level, a.Reasons)
+	}
+	if a := Diff([]FileStat{{"server/core/x_test.go", 3, 1}}, r); a.Level != None {
+		t.Errorf("a test under a listed path: %s %v", a.Level, a.Reasons)
+	}
+	for _, p := range []string{"CONTRIBUTING.md", "AGENTS.override.md"} {
+		if a := Diff([]FileStat{{p, 1, 0}}, Rules{}); a.Level != High {
+			t.Errorf("%s: %s %v", p, a.Level, a.Reasons)
+		}
+	}
+}

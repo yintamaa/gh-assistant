@@ -168,25 +168,29 @@ The level is assessed twice and only ever goes up:
    to pick the more severe level. Deterministic signals then raise it: an issue label naming security, a
    vulnerability or CVE, a breaking change, a migration, data loss or privacy; a planned path (`location`) that is
    high risk; size `L`. A planned test-only change proves nothing yet, so it never lowers the level. An answer
-   without a valid level counts as P0.
-2. **Before submit, from the diff** (`git diff --numstat --no-renames origin/<default>...HEAD`, so a rename is
-   graded on both paths): only tests and docs is P2, any other file is P1 (the diff cannot tell a comment from code),
+   without a valid level counts as P0, and so does an issue with 30 or more labels, since the issue query reads
+   only 30.
+2. **Before submit, from the diff** (`git diff --numstat --no-renames --ignore-submodules=none
+   origin/<default>...HEAD`, so a rename is graded on both paths and a submodule pointer always counts): only tests and docs is P2, any other file is P1 (the diff cannot tell a comment from code),
    a high-risk path or more than 400 changed lines or 15 files outside tests and docs is P0. What would be submitted
    decides, whatever the plan said: a "test-only" plan that changed the project's code is P1. The diff is graded again after submit merges the base branch
-   and before it pushes, since a clean merge can carry the change into another path; if the level rose and submit
-   needs a person (by `risk.confirm` or by `gates.submit`), the gate is asked anew. That second grading must succeed; the one before the
+   and before it pushes, since a clean merge can carry the change into another path; if the risk line changed (a
+   higher level or a new reason) and submit needs a person (by `risk.confirm` or by `gates.submit`), the gate is
+   asked anew. That second grading must succeed; the one before the
    gate keeps the current level when the diff cannot be read yet (a default branch changed but not fetched).
 
 Tests and docs are recognized by path: directories such as `test`, `tests`, `__tests__`, `testdata`, `fixtures`,
 `docs`; names such as `*_test.*`, `*.test.*`, `*.spec.*`, `test_*.py`; extensions `.md`, `.rst`, `.golden`, `.snap`.
 High-risk paths are CI and build files (`.github/`, `Makefile`, `Dockerfile`), dependency manifests and lockfiles,
-`CODEOWNERS`, agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`),
+`CODEOWNERS`, contribution rules (`CONTRIBUTING.md`), agent instruction files (`AGENTS.md`, `AGENTS.override.md`,
+`CLAUDE.md`, `GEMINI.md`, `.cursorrules`),
 schema files (`.sql`, `.proto`, `.graphql`), key material, path words such as `auth`, `security`, `crypto`,
 `secret`, `credential`, `permission`, `migration`, `schema`, `billing`, `payment`, and the profile's
 `risk.highPaths` (a glob against the path or its base name, or a directory prefix ending in `/`). A test file is
-never high risk, even under `auth/` or a `risk.highPaths` directory; CI, build and dependency files are never tests,
-whatever they are named (`.github/workflows/integration_test.yml` is CI), and neither are `CODEOWNERS` or agent
-instruction files, though they end in `.md` or sit under `docs/`.
+never high risk, even under `auth/` or a `risk.highPaths` directory, but a `risk.highPaths` entry outranks the
+docs rule (`docs/site/src/` can be marked core); CI, build and dependency files are never tests,
+whatever they are named (`.github/workflows/integration_test.yml` is CI), and neither are `CODEOWNERS`,
+contribution rules or agent instruction files, though they end in `.md` or sit under `docs/`.
 
 **Checkpoints.** A level can require a person at two checkpoints: `start`, before the job first speaks for the user
 or writes code (the claim when one is posted; otherwise the worktree, unless this job's claim was actually posted),

@@ -127,9 +127,10 @@ type jobCtx struct {
 	checkout string
 	// issue caches the issue title and body for prompts (third-party text).
 	issue *prompts.Issue
-	// riskAtGate is the job's risk level when the running stage passed its
-	// gate; a stage that finds a higher level asks again (errRiskRose).
-	riskAtGate risk.Level
+	// riskLineAtGate is the job's risk line (level and reasons) when the
+	// running stage passed its gate; a stage that finds it changed asks again
+	// (errRiskRose).
+	riskLineAtGate string
 }
 
 // errRiskRose: the stage found the job riskier than when it passed its gate,
@@ -285,7 +286,7 @@ func (e *Engine) Run(ctx context.Context, job *state.Job) error {
 			}
 		}
 		e.printf("%s: %s", job.ID, stage)
-		jc.riskAtGate = jobRisk(job)
+		jc.riskLineAtGate = gateRisk(job, stage)
 		err := e.runStage(ctx, jc, stage)
 		if errors.Is(err, errRiskRose) {
 			// The merged branch is riskier than what the gate showed: go round

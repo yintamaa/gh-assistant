@@ -260,3 +260,34 @@ func TestRiskReasonsRefreshTheGate(t *testing.T) {
 		t.Fatalf("risk %q body %q", ng.Risk, ng.Body)
 	}
 }
+
+// Same level, new reasons: a P0 change approved for one reason that the
+// merge makes P0 for another as well is asked again.
+func TestRiskNewReasonAfterMergeIsAskedAgain(t *testing.T) {
+	e := newEnv(t, `, "risk": {"confirm": {"P0": ["submit"], "P1": [], "P2": []}}`)
+	e.writeAgents(agentWorld{Fit: true, Risk: "P0", ImplementFile: "README.md"})
+	job := e.newJob()
+	if err := e.eng.Run(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	g := waitingGate(t, job, "submit")
+	up := filepath.Join(e.root, "up-clone")
+	gitRun(t, e.root, "clone", "-q", filepath.Join(e.root, "upstream.git"), up)
+	if err := os.MkdirAll(filepath.Join(up, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, up, "mv", "README.md", ".github/README.md")
+	gitRun(t, up, "-c", "user.name=u", "-c", "user.email=u@example.com", "commit", "-q", "-m", "move the readme")
+	gitRun(t, up, "push", "-q", "origin", "main")
+	if err := e.eng.Approve(context.Background(), job, Approval{Stage: "submit", Token: g.Token()}); err != nil {
+		t.Fatal(err)
+	}
+	job = e.reload(job)
+	if ng := waitingGate(t, job, "submit"); !strings.Contains(ng.Risk, ".github/README.md (CI)") {
+		t.Fatalf("gate risk %q", ng.Risk)
+	}
+	if refs := gitRun(t, e.root, "ls-remote", e.fork); strings.Contains(refs, job.Branch) {
+		t.Fatalf("pushed with the earlier approval: %s", refs)
+	}
+}
